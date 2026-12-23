@@ -1818,7 +1818,7 @@ a:focus-visible {
 /* Toast */
 .toast-container {
   position: fixed;
-  top: 16px;
+  top: 72px;
   right: 16px;
   z-index: 100;
   display: flex;
@@ -2668,5 +2668,306 @@ a:focus-visible {
     width: 22px;
     height: 22px;
     font-size: 12px;
+  }
+}
+
+/* ========== Per-Room Themes & Wallpapers ========== */
+.chat-pane[data-room-theme="terracotta"] {
+  --accent: #C2410C;
+  --accent-hover: #9A3412;
+  --accent-tint: #FFEDD5;
+  --bubble-self: #C2410C;
+  --bg: #FAF4EE;
+}
+.chat-pane[data-room-theme="ocean"] {
+  --accent: #0369A1;
+  --accent-hover: #075985;
+  --accent-tint: #E0F2FE;
+  --bubble-self: #0369A1;
+  --bg: #F2F7FB;
+}
+.chat-pane[data-room-theme="matcha"] {
+  --accent: #3F7D20;
+  --accent-hover: #2E5C17;
+  --accent-tint: #EAF5E2;
+  --bubble-self: #3F7D20;
+  --bg: #F4F8F1;
+}
+.chat-pane[data-room-theme="rose"] {
+  --accent: #BE185D;
+  --accent-hover: #9D174D;
+  --accent-tint: #FCE7F3;
+  --bubble-self: #BE185D;
+  --bg: #FBF3F7;
+}
+.chat-pane[data-room-theme="night"] {
+  --accent: #6D4C41;
+  --accent-hover: #52382F;
+  --accent-tint: #EFE6E1;
+  --bubble-self: #5D4037;
+  --bg: #F3EEEA;
+}
+
+[data-theme="dark"] .chat-pane[data-room-theme="terracotta"] {
+  --accent: #FB923C;
+  --accent-hover: #F97316;
+  --accent-tint: rgba(251, 146, 60, 0.18);
+  --bubble-self: #9A3412;
+  --bg: #1B1512;
+}
+[data-theme="dark"] .chat-pane[data-room-theme="ocean"] {
+  --accent: #38BDF8;
+  --accent-hover: #0EA5E9;
+  --accent-tint: rgba(56, 189, 248, 0.18);
+  --bubble-self: #075985;
+  --bg: #12181E;
+}
+[data-theme="dark"] .chat-pane[data-room-theme="matcha"] {
+  --accent: #84CC16;
+  --accent-hover: #65A30D;
+  --accent-tint: rgba(132, 204, 22, 0.16);
+  --bubble-self: #2E5C17;
+  --bg: #151912;
+}
+[data-theme="dark"] .chat-pane[data-room-theme="rose"] {
+  --accent: #F472B6;
+  --accent-hover: #EC4899;
+  --accent-tint: rgba(244, 114, 182, 0.18);
+  --bubble-self: #9D174D;
+  --bg: #1C1418;
+}
+[data-theme="dark"] .chat-pane[data-room-theme="night"] {
+  --accent: #D7A88C;
+  --accent-hover: #C08B6D;
+  --accent-tint: rgba(215, 168, 140, 0.18);
+  --bubble-self: #52382F;
+  --bg: #171311;
+}
+
+.chat-pane .message-stream {
+  position: relative;
+  background-color: var(--bg);
+}
+.chat-pane .message-stream > * {
+  position: relative;
+  z-index: 1;
+}
+
+.message-stream[data-room-pattern="dots"] {
+  background-image: radial-gradient(rgba(120, 113, 108, 0.22) 1.4px, transparent 1.4px);
+  background-size: 20px 20px;
+}
+.message-stream[data-room-pattern="grid"] {
+  background-image:
+    linear-gradient(to right, rgba(120, 113, 108, 0.11) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(120, 113, 108, 0.11) 1px, transparent 1px);
+  background-size: 26px 26px;
+}
+.message-stream[data-room-pattern="waves"] {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='32' viewBox='0 0 64 32'%3E%3Cpath d='M0 16 Q16 4 32 16 T64 16' fill='none' stroke='%23888177' stroke-opacity='0.18' stroke-width='1.5'/%3E%3Cpath d='M0 28 Q16 16 32 28 T64 28' fill='none' stroke='%23888177' stroke-opacity='0.12' stroke-width='1.5'/%3E%3C/svg%3E");
+  background-size: 64px 32px;
+}
+.message-stream[data-room-pattern="cafe"] {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='72' viewBox='0 0 72 72'%3E%3Cg fill='%23888177' fill-opacity='0.16'%3E%3Ccircle cx='18' cy='18' r='2.5'/%3E%3Ccircle cx='54' cy='50' r='2.5'/%3E%3Cpath d='M48 16h10v7a4 4 0 0 1-4 4h-2a4 4 0 0 1-4-4v-7zm10 2h2a2 2 0 0 1 0 4h-2v-4z'/%3E%3Cpath d='M16 48c3-3 7 0 6 5s-6 5-7 1 0-5 1-6z'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 72px 72px;
+}
+
+.message-stream.has-custom-wallpaper {
+  background-image: var(--room-wallpaper);
+  background-size: cover;
+  background-position: center;
+  background-attachment: local;
+}
+.message-stream.has-custom-wallpaper::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+.message-stream.has-custom-wallpaper .date-divider span,
+.message-stream.has-custom-wallpaper .system-pill {
+  backdrop-filter: blur(4px);
+}
+.message-stream.has-custom-wallpaper .msg-time {
+  background: rgba(255, 255, 255, 0.72);
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #292524;
+}
+[data-theme="dark"] .message-stream.has-custom-wallpaper .msg-time {
+  background: rgba(20, 18, 15, 0.72);
+  color: #E7E5E4;
+}
+.message-stream.has-custom-wallpaper::before {
+  position: sticky;
+  display: none;
+}
+
+/* Theme Picker Modal */
+.theme-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.theme-card {
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 8px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.theme-card.selected {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+.theme-card-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.7);
+  box-shadow: var(--shadow-sm);
+}
+
+.pattern-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+}
+.pattern-btn {
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  background-color: var(--bg);
+  padding: 7px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  text-align: center;
+}
+.pattern-btn.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-tint);
+}
+
+.wallpaper-upload-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.wallpaper-status {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.wallpaper-preview {
+  width: 100%;
+  height: 110px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background-size: cover;
+  background-position: center;
+  margin-top: 6px;
+}
+
+/* ========== Disappearing Messages (TTL) ========== */
+.ttl-wrap {
+  position: relative;
+}
+.ttl-btn {
+  position: relative;
+}
+.ttl-btn.active {
+  color: var(--danger);
+  background: var(--danger-tint);
+}
+.ttl-badge {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  min-width: 16px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.ttl-popover {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: -40px;
+  width: 190px;
+  padding: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 35;
+}
+.ttl-popover-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  padding: 4px 8px;
+}
+.ttl-opt {
+  border: none;
+  background: transparent;
+  padding: 7px 10px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--text);
+}
+.ttl-opt:hover {
+  background: var(--surface-alt);
+}
+.ttl-opt.active {
+  background: var(--danger-tint);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.msg-ttl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--danger-tint);
+  color: var(--danger);
+  font-size: 10px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+}
+.msg-bubble.is-expired,
+.msg-row.self .msg-bubble.is-expired {
+  background: var(--surface-alt);
+  border: 1px dashed var(--border-strong);
+  color: var(--text-soft);
+  font-style: italic;
+  box-shadow: none;
+}
+
+@media (max-width: 768px) {
+  .theme-card-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .pattern-grid {
+    grid-template-columns: repeat(3, 1fr);
   }
 }

@@ -25,6 +25,7 @@ const {
   getConversationDetail,
   getUserConversations,
   createSystemMessage,
+  purgeExpiredMessages,
 } = require('./db');
 const { signToken, verifyToken, pickAvatarColor, requireAuth, requireAdmin } = require('./auth');
 const { CallManager } = require('./callManager');
@@ -151,13 +152,61 @@ function fixUtf8Filename(name) {
   return raw;
 }
 
-// ---------- In-memory State ----------
+// ---------- In-memory State & Feature Whitelists ----------
+const ALLOWED_THEMES = {
+  default: 'Ngọc Bích',
+  terracotta: 'Hoàng Hôn',
+  ocean: 'Biển Xanh',
+  matcha: 'Trà Xanh',
+  rose: 'Hoa Anh Đào',
+  night: 'Đêm Cà Phê',
+};
+const ALLOWED_PATTERNS = new Set(['pattern:dots', 'pattern:grid', 'pattern:waves', 'pattern:cafe']);
+const ALLOWED_TTL_SECONDS = new Set([10, 30, 60, 300]);
+
 const onlineUsers = new Map(); // userId -> Set<socketId>
 const captureAlertCooldowns = new Map(); // "userId:convId" -> timestampMs
 const CAPTURE_COOLDOWN_MS = Number(process.env.CAPTURE_COOLDOWN_MS || 5000);
 const callManager = new CallManager();
 const activityManager = new ActivityManager();
 let io = null;
+let expireSweeperTimer = null;
+
+function isValidWallpaperUrl(val) {
+  if (typeof val !== 'string') return false;
+  if (val === '') return true;
+  if (ALLOWED_PATTERNS.has(val)) return true;
+  return (
+    val.startsWith('/uploads/') &&
+    !val.includes('..') &&
+    !val.includes('"') &&
+    !val.includes("'") &&
+    !val.includes('(') &&
+    !val.includes(')')
+  );
+}
+
+function sweepExpiredMessages() {
+  try {
+    const expired = purgeExpiredMessages();
+    if (expired.length === 0) return;
+    const touchedConvs = new Set();
+    for (const item of expired) {
+      touchedConvs.add(item.conversationId);
+      if (io) {
+        io.to(`conv:${item.conversationId}`).emit('message:expired', {
+          conversationId: item.conversationId,
+          messageId: item.id,
+        });
+      }
+    }
+    for (const cid of touchedConvs) {
+      emitConversationUpdate(cid, 'conversation:updated');
+    }
+  } catch (err) {
+    console.error('sweepExpiredMessages error:', err);
+  }
+}
 
 function isUserOnline(userId) {
   const set = onlineUsers.get(Number(userId));
@@ -796,12 +845,71 @@ app.patch('/api/conversations/:id/nicknames', requireAuth, (req, res) => {
   });
 });
 
+// Update room theme & wallpaper
+app.patch('/api/conversations/:id/theme', requireAuth, (req, res) => {
+  const convId = Number(req.params.id);
+  if (!convId || !isConversationMember(convId, req.user.id)) {
+    return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
+  }
+  const conv = db.prepare('SELECT id, theme_id, wallpaper_url FROM conversations WHERE id = ?').get(convId);
+  if (!conv) {
+    return res.status(404).json({ error: 'Không tìm thấy cuộc trò chuyện.' });
+  }
+
+  let nextTheme = conv.theme_id || 'default';
+  let nextWallpaper = conv.wallpaper_url || '';
+  const themeChanged = typeof req.body?.themeId === 'string' && req.body.themeId !== nextTheme;
+  const wallpaperChanged = typeof req.body?.wallpaperUrl === 'string' && req.body.wallpaperUrl !== nextWallpaper;
+
+  if (typeof req.body?.themeId === 'string') {
+    if (!Object.prototype.hasOwnProperty.call(ALLOWED_THEMES, req.body.themeId)) {
+      return res.status(400).json({ error: 'Chủ đề màu sắc không hợp lệ.' });
+    }
+    nextTheme = req.body.themeId;
+  }
+
+  if (typeof req.body?.wallpaperUrl === 'string') {
+    if (!isValidWallpaperUrl(req.body.wallpaperUrl)) {
+      return res.status(400).json({ error: 'Hình nền không hợp lệ.' });
+    }
+    nextWallpaper = req.body.wallpaperUrl;
+  }
+
+  db.prepare(
+    "UPDATE conversations SET theme_id = ?, wallpaper_url = ?, updated_at = datetime('now') WHERE id = ?"
+  ).run(nextTheme, nextWallpaper, convId);
+
+  if (themeChanged || wallpaperChanged) {
+    const memberMeta = db
+      .prepare(
+        `SELECT cm.nickname, u.display_name
+         FROM conversation_members cm
+         JOIN users u ON u.id = cm.user_id
+         WHERE cm.conversation_id = ? AND cm.user_id = ?`
+      )
+      .get(convId, req.user.id);
+    const actor = memberMeta?.nickname || memberMeta?.display_name || req.user.displayName;
+    const text = themeChanged
+      ? `🎨 ${actor} đã đổi chủ đề phòng chat thành "${ALLOWED_THEMES[nextTheme]}"`
+      : `🖼️ ${actor} đã cập nhật hình nền phòng chat`;
+    const sysMsg = createSystemMessage(convId, req.user.id, text, 'system');
+    if (io) io.to(`conv:${convId}`).emit('message:new', sysMsg);
+  }
+
+  emitConversationUpdate(convId, 'conversation:updated');
+  res.json({
+    ok: true,
+    conversation: enrichConversationForViewer(getConversationDetail(convId, req.user.id)),
+  });
+});
+
 // Messages list (with pagination & search)
 app.get('/api/conversations/:id/messages', requireAuth, (req, res) => {
   const convId = Number(req.params.id);
   if (!isConversationMember(convId, req.user.id)) {
     return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
   }
+  sweepExpiredMessages();
 
   const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
   const before = Number(req.query.before) || 0;
@@ -942,6 +1050,13 @@ function attachSocketIO(server) {
         const fileName = payload?.fileName ? String(payload.fileName).slice(0, 200) : null;
         const fileSize = Number.isFinite(Number(payload?.fileSize)) ? Number(payload.fileSize) : null;
         let replyToId = payload?.replyToId ? Number(payload.replyToId) : null;
+        const rawTtl = Number(payload?.ttlSeconds) || 0;
+        const allowFastTtl = process.env.ALLOW_FAST_TTL === '1' && (rawTtl === 1 || rawTtl === 2);
+        const ttlSeconds =
+          rawTtl > 0 && (ALLOWED_TTL_SECONDS.has(rawTtl) || allowFastTtl) ? rawTtl : null;
+        const expiresAt = ttlSeconds
+          ? new Date(Date.now() + ttlSeconds * 1000).toISOString().replace('T', ' ').slice(0, 19)
+          : null;
 
         if ((msgType === 'text' || msgType === 'sticker') && !content) {
           return cb?.({ ok: false, error: 'Nội dung tin nhắn trống.' });
@@ -959,10 +1074,10 @@ function attachSocketIO(server) {
 
         const res = db
           .prepare(
-            `INSERT INTO messages (conversation_id, sender_id, content, msg_type, file_url, file_name, file_size, reply_to_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+            `INSERT INTO messages (conversation_id, sender_id, content, msg_type, file_url, file_name, file_size, reply_to_id, ttl_seconds, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
-          .run(convId, userId, content, msgType, fileUrl, fileName, fileSize, replyToId);
+          .run(convId, userId, content, msgType, fileUrl, fileName, fileSize, replyToId, ttlSeconds, expiresAt);
 
         const messageId = Number(res.lastInsertRowid);
         db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(convId);
@@ -1061,6 +1176,9 @@ function attachSocketIO(server) {
         }
         if (msg.msg_type === 'system' || msg.msg_type === 'call') {
           return cb?.({ ok: false, error: 'Không thể ghim tin nhắn hệ thống.' });
+        }
+        if (msg.expires_at) {
+          return cb?.({ ok: false, error: 'Không thể ghim tin nhắn tự hủy.' });
         }
 
         const nextPinned = msg.is_pinned === 1 ? 0 : 1;
@@ -1814,6 +1932,16 @@ async function startServer() {
   }
 
   attachSocketIO(server);
+
+  if (expireSweeperTimer) clearInterval(expireSweeperTimer);
+  expireSweeperTimer = setInterval(sweepExpiredMessages, 1000);
+  if (typeof expireSweeperTimer.unref === 'function') expireSweeperTimer.unref();
+  server.on('close', () => {
+    if (expireSweeperTimer) {
+      clearInterval(expireSweeperTimer);
+      expireSweeperTimer = null;
+    }
+  });
 
   server.listen(PORT, '0.0.0.0', () => {
     const proto = USE_HTTPS ? 'https' : 'http';

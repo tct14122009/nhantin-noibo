@@ -10,7 +10,7 @@
     href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/css/style.css?v=3" />
+  <link rel="stylesheet" href="/css/style.css?v=4" />
 </head>
 <body>
   <!-- ========== AUTH VIEW ========== -->
@@ -143,7 +143,7 @@
     </aside>
 
     <!-- Main Chat Area -->
-    <main class="chat-pane">
+    <main id="chat-pane" class="chat-pane" data-room-theme="default">
       <!-- Empty State -->
       <div id="empty-state" class="empty-state">
         <button type="button" id="mobile-menu-empty" class="icon-btn mobile-only" aria-label="Mở danh sách">
@@ -190,6 +190,15 @@
           </div>
 
           <div class="chat-header-actions">
+            <button type="button" id="theme-room-btn" class="icon-btn" title="Chủ đề & Hình nền phòng chat" aria-label="Chủ đề và hình nền phòng chat">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/>
+                <circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/>
+                <circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>
+                <circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/>
+                <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>
+              </svg>
+            </button>
             <div class="act-menu-wrap">
               <button type="button" id="activity-menu-btn" class="icon-btn" title="Giải trí cùng nhóm" aria-label="Giải trí cùng nhóm">
                 <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -314,6 +323,25 @@
                 <line x1="6" y1="20" x2="6" y2="14"/>
               </svg>
             </button>
+
+            <div class="ttl-wrap">
+              <button type="button" id="ttl-btn" class="icon-btn ttl-btn" title="Tin nhắn tự hủy" aria-label="Tin nhắn tự hủy">
+                <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="10" y1="2" x2="14" y2="2"/>
+                  <line x1="12" y1="14" x2="15" y2="11"/>
+                  <circle cx="12" cy="14" r="8"/>
+                </svg>
+                <span id="ttl-badge" class="ttl-badge hidden"></span>
+              </button>
+              <div id="ttl-popover" class="ttl-popover hidden">
+                <div class="ttl-popover-title">🔥 Tin nhắn tự hủy</div>
+                <button type="button" data-ttl="0" class="ttl-opt active">Tắt (giữ vĩnh viễn)</button>
+                <button type="button" data-ttl="10" class="ttl-opt">10 giây</button>
+                <button type="button" data-ttl="30" class="ttl-opt">30 giây</button>
+                <button type="button" data-ttl="60" class="ttl-opt">1 phút</button>
+                <button type="button" data-ttl="300" class="ttl-opt">5 phút</button>
+              </div>
+            </div>
 
             <div class="emoji-wrap">
               <button type="button" id="emoji-btn" class="icon-btn" title="Emoji & Sticker" aria-label="Emoji và Sticker">
@@ -517,6 +545,39 @@
       <div id="pinned-list" class="modal-body pinned-list"></div>
     </div>
 
+    <!-- Room Theme & Wallpaper Modal -->
+    <div id="modal-theme" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-theme-title">
+      <div class="modal-header">
+        <h3 id="modal-theme-title">Chủ đề &amp; Hình nền phòng chat</h3>
+        <button type="button" class="icon-btn modal-close" aria-label="Đóng">×</button>
+      </div>
+      <form id="room-theme-form" class="modal-body">
+        <div class="field">
+          <span>Màu sắc chủ đề</span>
+          <div id="theme-card-grid" class="theme-card-grid"></div>
+        </div>
+        <div class="field">
+          <span>Hình nền họa tiết</span>
+          <div id="pattern-grid" class="pattern-grid"></div>
+        </div>
+        <div class="field">
+          <span>Hoặc tải ảnh nền riêng</span>
+          <div class="wallpaper-upload-row">
+            <input type="file" id="wallpaper-file-input" accept="image/*" class="hidden" />
+            <button type="button" id="wallpaper-upload-btn" class="btn btn-soft btn-sm">Tải ảnh nền</button>
+            <button type="button" id="wallpaper-clear-btn" class="btn btn-outline btn-sm">Bỏ hình nền</button>
+            <span id="wallpaper-status" class="wallpaper-status"></span>
+          </div>
+          <div id="wallpaper-preview" class="wallpaper-preview hidden"></div>
+        </div>
+        <div id="theme-form-error" class="form-error hidden"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline modal-close">Hủy</button>
+          <button type="submit" class="btn btn-primary">Áp dụng cho cả phòng</button>
+        </div>
+      </form>
+    </div>
+
     <!-- Lightbox Modal -->
     <div id="modal-lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
       <button type="button" class="lightbox-close modal-close" aria-label="Đóng ảnh">×</button>
@@ -681,9 +742,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/js/stickers.js?v=3"></script>
-  <script src="/js/call.js?v=3"></script>
-  <script src="/js/activities.js?v=3"></script>
-  <script src="/js/app.js?v=3"></script>
+  <script src="/js/stickers.js?v=4"></script>
+  <script src="/js/call.js?v=4"></script>
+  <script src="/js/activities.js?v=4"></script>
+  <script src="/js/app.js?v=4"></script>
 </body>
 </html>

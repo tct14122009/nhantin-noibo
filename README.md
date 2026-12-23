@@ -12,6 +12,8 @@
   - Tạo nhóm mới, đổi tên nhóm, thêm/mời thành viên ra khỏi nhóm, rời nhóm, **đặt biệt danh** riêng trong từng cuộc trò chuyện.
   - Gửi ảnh (kéo thả, dán từ clipboard hoặc chọn tệp), tệp đính kèm (tối đa 15MB), **tin nhắn thoại** (ghi âm trực tiếp), và **bộ Sticker tiếng Việt**.
   - **Tạo bình chọn (Poll)** (chọn 1 hoặc nhiều đáp án), **ghim tin nhắn**, **sửa tin nhắn đã gửi**, **tag `@username`** có gợi ý tự động, **trạng thái Đã xem** bằng avatar nhỏ, và **xem trước link YouTube** ngay trong khung chat.
+  - **Tin nhắn tự hủy**: hẹn giờ tự xóa (10s / 30s / 1 phút / 5 phút) ngay trên khung nhập tin nhắn, đếm ngược trực tiếp và tự xóa vĩnh viễn trên server.
+  - **Chủ đề màu sắc & hình nền riêng cho từng phòng chat**: 6 tông màu chủ đề, 4 họa tiết nền có sẵn hoặc tải ảnh nền riêng — đồng bộ trực tiếp cho cả phòng.
   - **Upload ảnh đại diện thật** trong phần Hồ sơ cá nhân.
   - Trả lời (reply) tin nhắn, thả cảm xúc emoji, thu hồi tin nhắn, tìm kiếm tin nhắn, trạng thái Online/Offline, đang nhập (typing) và đếm tin chưa đọc.
   - **Cảnh báo phím chụp/lưu/in màn hình**: tự gửi thông báo vào phòng chat khi phát hiện phím tắt chụp màn hình (`PrintScreen`, `Cmd+Shift+3/4/5`, `Win+Shift+S`), lưu (`Ctrl+S`) hoặc in trang (`Ctrl+P`) *(phạm vi hỗ trợ trên trình duyệt máy tính — không bắt được nút cứng điện thoại hoặc phần mềm quay màn hình ngoài)*.

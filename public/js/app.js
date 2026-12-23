@@ -12,6 +12,21 @@
     '#0F766E', '#C2410C', '#1D4ED8', '#B45309',
     '#BE123C', '#15803D', '#0369A1', '#A16207',
   ];
+  const ROOM_THEMES = [
+    { id: 'default', label: 'Ngọc Bích', color: '#0F766E' },
+    { id: 'terracotta', label: 'Hoàng Hôn', color: '#C2410C' },
+    { id: 'ocean', label: 'Biển Xanh', color: '#0369A1' },
+    { id: 'matcha', label: 'Trà Xanh', color: '#3F7D20' },
+    { id: 'rose', label: 'Hoa Anh Đào', color: '#BE185D' },
+    { id: 'night', label: 'Đêm Cà Phê', color: '#6D4C41' },
+  ];
+  const ROOM_PATTERNS = [
+    { id: '', label: 'Không' },
+    { id: 'pattern:dots', label: 'Chấm bi' },
+    { id: 'pattern:grid', label: 'Ô lưới' },
+    { id: 'pattern:waves', label: 'Sóng dịu' },
+    { id: 'pattern:cafe', label: 'Cà phê' },
+  ];
 
   const state = {
     token: localStorage.getItem('tuhop_token') || '',
@@ -24,6 +39,9 @@
     loadingOlder: false,
     replyTo: null,
     editingMessageId: null,
+    messageTtlSeconds: 0,
+    draftRoomTheme: 'default',
+    draftRoomWallpaper: '',
     onlineUserIds: new Set(),
     typingByConv: new Map(), // convId -> Map<userId, displayName>
     searchQuery: '',
@@ -405,6 +423,7 @@
       renderConversations();
       if (conv.id === state.activeConvId) {
         renderChatHeader();
+        applyRoomTheme(conv);
         renderPinnedBar();
         renderActivityBanner();
         if (!$('info-drawer').classList.contains('hidden')) renderInfoDrawer();
@@ -505,12 +524,29 @@
         if (target) {
           target.isDeleted = true;
           target.isPinned = false;
+          target.expiresAt = null;
           target.content = '';
           target.fileUrl = null;
           target.reactions = [];
           renderMessages();
         }
         renderPinnedBar();
+      }
+    });
+
+    socket.on('message:expired', ({ messageId, conversationId }) => {
+      if (conversationId === state.activeConvId) {
+        const target = state.messages.find((m) => m.id === messageId);
+        if (target) {
+          target.isDeleted = true;
+          target.isExpired = true;
+          target.isPinned = false;
+          target.expiresAt = null;
+          target.content = '';
+          target.fileUrl = null;
+          target.reactions = [];
+          renderMessages();
+        }
       }
     });
 
@@ -685,6 +721,7 @@
 
   function formatLastMessagePreview(msg) {
     if (!msg) return 'Chưa có tin nhắn';
+    if (msg.isExpired) return '💨 Tin nhắn tự hủy đã biến mất';
     if (msg.isDeleted) return 'Tin nhắn đã bị thu hồi';
     if (msg.msgType === 'system' || msg.msgType === 'call') return msg.content;
     const prefix = msg.senderId === state.user?.id ? 'Bạn: ' : `${msg.sender?.displayName || ''}: `;
@@ -697,6 +734,42 @@
     if (msg.msgType === 'poll') return `${prefix}📊 ${msg.content}`;
     if (msg.msgType === 'file') return `${prefix}[Tệp] ${msg.fileName || ''}`;
     return `${prefix}${msg.content}`;
+  }
+
+  function applyRoomTheme(conv) {
+    const pane = $('chat-pane');
+    const stream = $('message-stream');
+    if (!pane || !stream) return;
+    const themeId = conv?.themeId || 'default';
+    const wp = conv?.wallpaperUrl || '';
+    pane.setAttribute('data-room-theme', themeId);
+    stream.removeAttribute('data-room-pattern');
+    stream.classList.remove('has-custom-wallpaper');
+    stream.style.removeProperty('--room-wallpaper');
+
+    if (wp.startsWith('pattern:')) {
+      stream.setAttribute('data-room-pattern', wp.slice('pattern:'.length));
+    } else if (wp.startsWith('/uploads/')) {
+      stream.classList.add('has-custom-wallpaper');
+      stream.style.setProperty('--room-wallpaper', `url("${encodeURI(wp)}")`);
+    }
+  }
+
+  function formatRemainingShort(expiresAtStr) {
+    const ms = parseUtcDate(expiresAtStr).getTime() - Date.now();
+    const secs = Math.max(0, Math.ceil(ms / 1000));
+    if (secs >= 60) {
+      return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+    }
+    return `${secs}s`;
+  }
+
+  function updateTtlCountdowns() {
+    document.querySelectorAll('.msg-ttl-chip[data-expires-at]').forEach((el) => {
+      const exp = el.dataset.expiresAt;
+      if (!exp) return;
+      el.textContent = `🔥 ${formatRemainingShort(exp)}`;
+    });
   }
 
   // ---------- Select Conversation & Banners ----------
@@ -715,6 +788,7 @@
 
     renderConversations();
     renderChatHeader();
+    applyRoomTheme(getActiveConversation());
     renderCallBanner();
     renderPinnedBar();
     renderActivityBanner();
@@ -1105,12 +1179,12 @@
 
     const bubble = document.createElement('div');
     bubble.className = 'msg-bubble';
-    if (msg.isDeleted) bubble.classList.add('is-deleted');
+    if (msg.isDeleted) bubble.classList.add(msg.isExpired ? 'is-expired' : 'is-deleted');
     if (msg.msgType === 'sticker' && !msg.isDeleted) bubble.classList.add('is-sticker');
     if (msg.msgType === 'poll' && !msg.isDeleted) bubble.classList.add('is-poll');
 
     if (msg.isDeleted) {
-      bubble.textContent = 'Tin nhắn đã bị thu hồi';
+      bubble.textContent = msg.isExpired ? '💨 Tin nhắn tự hủy đã biến mất' : 'Tin nhắn đã bị thu hồi';
     } else if (state.editingMessageId === msg.id) {
       const box = document.createElement('div');
       box.className = 'msg-edit-box';
@@ -1332,6 +1406,14 @@
       ed.textContent = '(đã sửa)';
       time.appendChild(ed);
     }
+    if (msg.expiresAt && !msg.isDeleted) {
+      const chip = document.createElement('span');
+      chip.className = 'msg-ttl-chip';
+      chip.dataset.expiresAt = msg.expiresAt;
+      chip.textContent = `🔥 ${formatRemainingShort(msg.expiresAt)}`;
+      chip.title = 'Tin nhắn tự hủy';
+      time.appendChild(chip);
+    }
     col.appendChild(time);
 
     row.appendChild(col);
@@ -1454,6 +1536,7 @@
       msgType: 'text',
       content,
       replyToId: state.replyTo?.id || null,
+      ttlSeconds: state.messageTtlSeconds || 0,
     };
 
     input.value = '';
@@ -1476,6 +1559,7 @@
         msgType: 'sticker',
         content: stickerId,
         replyToId: state.replyTo?.id || null,
+        ttlSeconds: state.messageTtlSeconds || 0,
       },
       (res) => {
         if (!res?.ok) showToast(res?.error || 'Không thể gửi sticker.', true);
@@ -1505,6 +1589,7 @@
           fileName: uploaded.fileName,
           fileSize: uploaded.fileSize,
           replyToId: state.replyTo?.id || null,
+          ttlSeconds: state.messageTtlSeconds || 0,
         },
         (res) => {
           if (!res?.ok) showToast(res?.error || 'Gửi tệp thất bại.', true);
@@ -1807,6 +1892,13 @@
       : `${conv.members.length} thành viên`;
     hero.appendChild(title);
     hero.appendChild(sub);
+
+    const themeBtn = document.createElement('button');
+    themeBtn.type = 'button';
+    themeBtn.className = 'btn btn-soft btn-sm';
+    themeBtn.textContent = '🎨 Đổi chủ đề & hình nền';
+    themeBtn.addEventListener('click', openRoomThemeModal);
+    hero.appendChild(themeBtn);
 
     if (canManage) {
       const renameBtn = document.createElement('button');
@@ -2246,6 +2338,78 @@
     }
   }
 
+  function openRoomThemeModal() {
+    const conv = getActiveConversation();
+    if (!conv) return;
+    state.draftRoomTheme = conv.themeId || 'default';
+    state.draftRoomWallpaper = conv.wallpaperUrl || '';
+    $('theme-form-error').classList.add('hidden');
+    $('wallpaper-status').textContent = '';
+    renderRoomThemeModal();
+    openModal('modal-theme');
+  }
+
+  function renderRoomThemeModal() {
+    const tGrid = $('theme-card-grid');
+    tGrid.innerHTML = '';
+    for (const t of ROOM_THEMES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `theme-card${state.draftRoomTheme === t.id ? ' selected' : ''}`;
+      const dot = document.createElement('span');
+      dot.className = 'theme-card-dot';
+      dot.style.background = t.color;
+      const lbl = document.createElement('span');
+      lbl.textContent = t.label;
+      btn.appendChild(dot);
+      btn.appendChild(lbl);
+      btn.addEventListener('click', () => {
+        state.draftRoomTheme = t.id;
+        renderRoomThemeModal();
+      });
+      tGrid.appendChild(btn);
+    }
+
+    const pGrid = $('pattern-grid');
+    pGrid.innerHTML = '';
+    for (const p of ROOM_PATTERNS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `pattern-btn${state.draftRoomWallpaper === p.id ? ' selected' : ''}`;
+      btn.textContent = p.label;
+      btn.addEventListener('click', () => {
+        state.draftRoomWallpaper = p.id;
+        renderRoomThemeModal();
+      });
+      pGrid.appendChild(btn);
+    }
+
+    const preview = $('wallpaper-preview');
+    if (state.draftRoomWallpaper && state.draftRoomWallpaper.startsWith('/uploads/')) {
+      preview.style.backgroundImage = `url("${encodeURI(state.draftRoomWallpaper)}")`;
+      preview.classList.remove('hidden');
+    } else {
+      preview.classList.add('hidden');
+      preview.style.backgroundImage = '';
+    }
+  }
+
+  function updateTtlUI() {
+    const secs = state.messageTtlSeconds || 0;
+    const btn = $('ttl-btn');
+    const badge = $('ttl-badge');
+    btn.classList.toggle('active', secs > 0);
+    if (secs > 0) {
+      badge.textContent = secs >= 60 ? `${secs / 60}m` : `${secs}s`;
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+    document.querySelectorAll('#ttl-popover .ttl-opt').forEach((el) => {
+      el.classList.toggle('active', Number(el.dataset.ttl) === secs);
+    });
+  }
+
   function openLightbox(url, fileName) {
     $('lightbox-img').src = url;
     const dl = $('lightbox-download');
@@ -2342,6 +2506,7 @@
     });
 
     // Entertainment dropdown & banner
+    $('theme-room-btn').addEventListener('click', openRoomThemeModal);
     $('activity-menu-btn').addEventListener('click', (e) => {
       e.stopPropagation();
       $('activity-menu').classList.toggle('hidden');
@@ -2423,6 +2588,22 @@
     $('reply-cancel-btn').addEventListener('click', hideReplyPreview);
     $('send-btn').addEventListener('click', sendTextMessage);
     $('poll-btn').addEventListener('click', openPollModal);
+    $('ttl-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      $('ttl-popover').classList.toggle('hidden');
+      $('emoji-popover').classList.add('hidden');
+    });
+    document.querySelectorAll('#ttl-popover .ttl-opt').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.messageTtlSeconds = Number(btn.dataset.ttl) || 0;
+        updateTtlUI();
+        $('ttl-popover').classList.add('hidden');
+        if (state.messageTtlSeconds > 0) {
+          showToast(`Đã bật tin nhắn tự hủy (${btn.textContent}).`);
+        }
+      });
+    });
     $('voice-btn').addEventListener('click', startVoiceRecording);
     $('voice-cancel-btn').addEventListener('click', cancelVoiceRecording);
     $('voice-send-btn').addEventListener('click', finishAndSendVoice);
@@ -2541,6 +2722,7 @@
     // Close popovers on outside click
     document.addEventListener('click', () => {
       $('emoji-popover').classList.add('hidden');
+      $('ttl-popover').classList.add('hidden');
       $('activity-menu').classList.add('hidden');
       document.querySelectorAll('.quick-react-bar').forEach((el) => el.remove());
       document.querySelectorAll('.msg-actions.open').forEach((el) => el.classList.remove('open'));
@@ -2597,6 +2779,58 @@
     });
     window.addEventListener('beforeprint', () => {
       reportCaptureAttempt('print');
+    });
+
+    // Room theme & wallpaper form
+    $('wallpaper-upload-btn').addEventListener('click', () => $('wallpaper-file-input').click());
+    $('wallpaper-file-input').addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      const form = new FormData();
+      form.append('file', file);
+      $('wallpaper-status').textContent = 'Đang tải ảnh...';
+      try {
+        const uploaded = await api('/api/upload', { method: 'POST', body: form });
+        if (uploaded.msgType !== 'image') {
+          $('wallpaper-status').textContent = '';
+          showToast('Vui lòng chọn tệp hình ảnh.', true);
+          return;
+        }
+        state.draftRoomWallpaper = uploaded.url;
+        $('wallpaper-status').textContent = 'Đã tải xong!';
+        renderRoomThemeModal();
+      } catch (err) {
+        $('wallpaper-status').textContent = '';
+        showToast(err.message, true);
+      }
+    });
+    $('wallpaper-clear-btn').addEventListener('click', () => {
+      state.draftRoomWallpaper = '';
+      $('wallpaper-status').textContent = '';
+      renderRoomThemeModal();
+    });
+    $('room-theme-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!state.activeConvId) return;
+      const errEl = $('theme-form-error');
+      errEl.classList.add('hidden');
+      try {
+        const data = await api(`/api/conversations/${state.activeConvId}/theme`, {
+          method: 'PATCH',
+          body: {
+            themeId: state.draftRoomTheme,
+            wallpaperUrl: state.draftRoomWallpaper,
+          },
+        });
+        upsertConversation(data.conversation);
+        applyRoomTheme(data.conversation);
+        closeAllModals();
+        showToast('Đã cập nhật chủ đề phòng chat.');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove('hidden');
+      }
     });
 
     // Poll form
@@ -2748,6 +2982,7 @@
       onStateChange: () => renderActivityBanner(),
     });
     bindEvents();
+    setInterval(updateTtlCountdowns, 1000);
 
     if (!state.token) {
       showAuthView();

@@ -28,6 +28,8 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     type TEXT NOT NULL CHECK(type IN ('dm','group')),
     name TEXT,
+    theme_id TEXT NOT NULL DEFAULT 'default',
+    wallpaper_url TEXT NOT NULL DEFAULT '',
     created_by INTEGER REFERENCES users(id),
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -58,6 +60,9 @@ db.exec(`
     is_pinned INTEGER NOT NULL DEFAULT 0,
     pinned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     pinned_at TEXT,
+    ttl_seconds INTEGER,
+    expires_at TEXT,
+    is_expired INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
@@ -109,6 +114,15 @@ function runMigrations() {
     db.exec("ALTER TABLE conversation_members ADD COLUMN nickname TEXT NOT NULL DEFAULT ''");
   }
 
+  // conversations.theme_id & wallpaper_url
+  const convCols = getTableColumns('conversations');
+  if (!convCols.has('theme_id')) {
+    db.exec("ALTER TABLE conversations ADD COLUMN theme_id TEXT NOT NULL DEFAULT 'default'");
+  }
+  if (!convCols.has('wallpaper_url')) {
+    db.exec("ALTER TABLE conversations ADD COLUMN wallpaper_url TEXT NOT NULL DEFAULT ''");
+  }
+
   // Rebuild messages table if legacy CHECK constraint lacks audio/sticker/poll
   const msgMeta = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages'")
@@ -120,6 +134,9 @@ function runMigrations() {
     const isPinnedExpr = existingCols.has('is_pinned') ? 'is_pinned' : '0';
     const pinnedByExpr = existingCols.has('pinned_by') ? 'pinned_by' : 'NULL';
     const pinnedAtExpr = existingCols.has('pinned_at') ? 'pinned_at' : 'NULL';
+    const ttlExpr = existingCols.has('ttl_seconds') ? 'ttl_seconds' : 'NULL';
+    const expiresExpr = existingCols.has('expires_at') ? 'expires_at' : 'NULL';
+    const isExpiredExpr = existingCols.has('is_expired') ? 'is_expired' : '0';
 
     db.exec('PRAGMA foreign_keys = OFF;');
     db.exec('BEGIN;');
@@ -141,17 +158,22 @@ function runMigrations() {
           is_pinned INTEGER NOT NULL DEFAULT 0,
           pinned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
           pinned_at TEXT,
+          ttl_seconds INTEGER,
+          expires_at TEXT,
+          is_expired INTEGER NOT NULL DEFAULT 0,
           created_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
         INSERT INTO messages_new (
           id, conversation_id, sender_id, content, msg_type,
           file_url, file_name, file_size, reply_to_id, is_deleted,
-          edited_at, is_pinned, pinned_by, pinned_at, created_at
+          edited_at, is_pinned, pinned_by, pinned_at,
+          ttl_seconds, expires_at, is_expired, created_at
         )
         SELECT
           id, conversation_id, sender_id, content, msg_type,
           file_url, file_name, file_size, reply_to_id, is_deleted,
-          ${editedExpr}, ${isPinnedExpr}, ${pinnedByExpr}, ${pinnedAtExpr}, created_at
+          ${editedExpr}, ${isPinnedExpr}, ${pinnedByExpr}, ${pinnedAtExpr},
+          ${ttlExpr}, ${expiresExpr}, ${isExpiredExpr}, created_at
         FROM messages;
         DROP TABLE messages;
         ALTER TABLE messages_new RENAME TO messages;
@@ -178,7 +200,18 @@ function runMigrations() {
     if (!msgCols.has('pinned_at')) {
       db.exec('ALTER TABLE messages ADD COLUMN pinned_at TEXT');
     }
+    if (!msgCols.has('ttl_seconds')) {
+      db.exec('ALTER TABLE messages ADD COLUMN ttl_seconds INTEGER');
+    }
+    if (!msgCols.has('expires_at')) {
+      db.exec('ALTER TABLE messages ADD COLUMN expires_at TEXT');
+    }
+    if (!msgCols.has('is_expired')) {
+      db.exec('ALTER TABLE messages ADD COLUMN is_expired INTEGER NOT NULL DEFAULT 0');
+    }
   }
+
+  db.exec('CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(is_deleted, expires_at)');
 }
 
 runMigrations();
@@ -359,6 +392,9 @@ function formatMessage(msgRow) {
     isPinned: !isDeleted && msgRow.is_pinned === 1,
     pinnedBy: msgRow.pinned_by || null,
     pinnedAt: msgRow.pinned_at || null,
+    ttlSeconds: msgRow.ttl_seconds || null,
+    expiresAt: isDeleted ? null : msgRow.expires_at || null,
+    isExpired: msgRow.is_expired === 1,
     poll: !isDeleted && msgRow.msg_type === 'poll' ? getPollByMessageId(msgRow.id) : null,
     reactions: isDeleted ? [] : getMessageReactions(msgRow.id),
     createdAt: msgRow.created_at,
@@ -426,6 +462,8 @@ function getConversationDetail(conversationId, viewerUserId) {
     id: conv.id,
     type: conv.type,
     name: conv.type === 'dm' ? (otherUser ? otherUser.nickname || otherUser.displayName : 'Tin nhắn riêng') : conv.name,
+    themeId: conv.theme_id || 'default',
+    wallpaperUrl: conv.wallpaper_url || '',
     createdBy: conv.created_by,
     createdAt: conv.created_at,
     updatedAt: conv.updated_at,
@@ -459,6 +497,30 @@ function createSystemMessage(conversationId, senderId, content, msgType = 'syste
   return formatMessage(row);
 }
 
+function purgeExpiredMessages() {
+  const rows = db
+    .prepare(
+      `SELECT id, conversation_id FROM messages
+       WHERE is_deleted = 0 AND expires_at IS NOT NULL AND expires_at <= datetime('now')`
+    )
+    .all();
+  if (rows.length === 0) return [];
+
+  const wipeMsg = db.prepare(
+    `UPDATE messages
+     SET is_deleted = 1, is_expired = 1, is_pinned = 0, pinned_at = NULL,
+         content = '', file_url = NULL, file_name = NULL, file_size = NULL, expires_at = NULL
+     WHERE id = ?`
+  );
+  const delReactions = db.prepare('DELETE FROM message_reactions WHERE message_id = ?');
+
+  for (const r of rows) {
+    wipeMsg.run(r.id);
+    delReactions.run(r.id);
+  }
+  return rows.map((r) => ({ id: r.id, conversationId: r.conversation_id }));
+}
+
 module.exports = {
   db,
   DB_PATH,
@@ -474,4 +536,5 @@ module.exports = {
   getConversationDetail,
   getUserConversations,
   createSystemMessage,
+  purgeExpiredMessages,
 };

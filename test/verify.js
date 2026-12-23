@@ -14,6 +14,7 @@ fs.mkdirSync(uploadsDir, { recursive: true });
 process.env.DB_PATH = dbPath;
 process.env.UPLOADS_DIR = uploadsDir;
 process.env.PORT = '0';
+process.env.ALLOW_FAST_TTL = '1';
 
 const { startServer } = require('../src/server');
 const { db } = require('../src/db');
@@ -595,6 +596,87 @@ async function run() {
     );
     assert.equal(badCapAck.ok, false);
 
+    // 10k. Room Theme & Wallpaper
+    const themeNonMember = await apiJson(baseUrl, `/api/conversations/${dmId}/theme`, {
+      method: 'PATCH',
+      token: t3,
+      body: { themeId: 'ocean' },
+    });
+    assert.equal(themeNonMember.status, 403);
+
+    const badTheme = await apiJson(baseUrl, `/api/conversations/${dmId}/theme`, {
+      method: 'PATCH',
+      token: t1,
+      body: { themeId: 'invalid-theme' },
+    });
+    assert.equal(badTheme.status, 400);
+
+    const badWallpaper = await apiJson(baseUrl, `/api/conversations/${dmId}/theme`, {
+      method: 'PATCH',
+      token: t1,
+      body: { wallpaperUrl: 'javascript:alert(1)' },
+    });
+    assert.equal(badWallpaper.status, 400);
+
+    const convUpdatedP = waitForEvent(
+      s2,
+      'conversation:updated',
+      4000,
+      (c) => c.id === dmId && c.themeId === 'terracotta' && c.wallpaperUrl === 'pattern:cafe'
+    );
+    const themeOk = await apiJson(baseUrl, `/api/conversations/${dmId}/theme`, {
+      method: 'PATCH',
+      token: t1,
+      body: { themeId: 'terracotta', wallpaperUrl: 'pattern:cafe' },
+    });
+    assert.equal(themeOk.status, 200);
+    assert.equal(themeOk.data.conversation.themeId, 'terracotta');
+    assert.equal(themeOk.data.conversation.wallpaperUrl, 'pattern:cafe');
+    await convUpdatedP;
+
+    const customWpOk = await apiJson(baseUrl, `/api/conversations/${dmId}/theme`, {
+      method: 'PATCH',
+      token: t2,
+      body: { wallpaperUrl: upData.url },
+    });
+    assert.equal(customWpOk.status, 200);
+    assert.equal(customWpOk.data.conversation.wallpaperUrl, upData.url);
+
+    // 10l. Disappearing Messages (TTL = 1s)
+    const ttlMsgAck = await new Promise((res) =>
+      s1.emit(
+        'message:send',
+        { conversationId: dmId, msgType: 'text', content: 'Tin nhắn mật tự hủy', ttlSeconds: 1 },
+        res
+      )
+    );
+    assert.equal(ttlMsgAck.ok, true);
+    assert.equal(ttlMsgAck.message.ttlSeconds, 1);
+    assert.ok(ttlMsgAck.message.expiresAt);
+
+    // Cannot pin a disappearing message
+    const pinTtlAck = await new Promise((res) =>
+      s1.emit('message:pin', { messageId: ttlMsgAck.message.id }, res)
+    );
+    assert.equal(pinTtlAck.ok, false);
+
+    // Wait for automatic server sweeper to expire & broadcast
+    const expiredEv = await waitForEvent(
+      s2,
+      'message:expired',
+      4500,
+      (e) => e.conversationId === dmId && e.messageId === ttlMsgAck.message.id
+    );
+    assert.equal(expiredEv.messageId, ttlMsgAck.message.id);
+
+    // Confirm wiped in DB via REST reload
+    const afterExp = await apiJson(baseUrl, `/api/conversations/${dmId}/messages`, { token: t2 });
+    const wipedMsg = afterExp.data.messages.find((m) => m.id === ttlMsgAck.message.id);
+    assert.ok(wipedMsg);
+    assert.equal(wipedMsg.isDeleted, true);
+    assert.equal(wipedMsg.isExpired, true);
+    assert.equal(wipedMsg.content, '');
+
     // 11. Legacy DB auto-migration test (in a subprocess against an old schema DB)
     const legacyDbPath = path.join(tmpDir, 'legacy.db');
     const { DatabaseSync } = require('node:sqlite');
@@ -620,6 +702,8 @@ async function run() {
         db.prepare("INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (1, 1, '', 'audio')").run();
         db.prepare("UPDATE users SET avatar_url = '/uploads/a.png' WHERE id = 1").run();
         db.prepare("UPDATE conversation_members SET nickname = 'Boss' WHERE conversation_id = 1 AND user_id = 1").run();
+        db.prepare("UPDATE conversations SET theme_id = 'ocean', wallpaper_url = 'pattern:dots' WHERE id = 1").run();
+        db.prepare("INSERT INTO messages (conversation_id, sender_id, content, msg_type, ttl_seconds, is_expired) VALUES (1, 1, '', 'text', 10, 1)").run();
         db.close();
       `], { cwd: path.join(__dirname, '..'), env: { ...process.env, DB_PATH: legacyDbPath } });
       migChild.once('exit', (code) => (code === 0 ? resolve() : reject(new Error(`Legacy migration failed with code ${code}`))));
