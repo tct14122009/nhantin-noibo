@@ -1,0 +1,22 @@
+{
+  "name": "nhantin-noibo",
+  "version": "1.0.0",
+  "description": "Tụ Họp - Trang web nhắn tin nội bộ và gọi thoại/video cho nhóm bạn",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "start:https": "node src/server.js --https",
+    "test": "node test/verify.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "express": "^5.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "multer": "^2.0.0",
+    "selfsigned": "^5.5.0",
+    "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.1"
+  }
+}

@@ -1,0 +1,53 @@
+# Tụ Họp — Nhắn tin & Gọi thoại/video nội bộ cho bạn bè
+
+Ứng dụng web nhắn tin thời gian thực gọn nhẹ, hỗ trợ **chat 1-1, chat nhóm, gọi thoại/video và chia sẻ màn hình** (WebRTC), chạy trực tiếp bằng Node.js + Express + Socket.IO + SQLite tích hợp sẵn (`node:sqlite`, không cần cài database ngoài).
+
+## Tính năng chính
+
+- **Đăng ký / Đăng nhập & Phân quyền Admin**
+  - Tài khoản đăng ký đầu tiên tự động trở thành **Admin**.
+  - Admin có thể cấp/hạ quyền Admin, khóa/mở khóa tài khoản, đặt lại mật khẩu và xóa nhóm chat.
+- **Nhắn tin 1-1 & Nhóm chat**
+  - Tự động tham gia **Phòng Chung** ngay khi đăng ký.
+  - Tạo nhóm mới, đổi tên nhóm, thêm/mời thành viên ra khỏi nhóm, rời nhóm.
+  - Gửi ảnh (kéo thả, dán từ clipboard hoặc chọn tệp) & tệp đính kèm tối đa 15MB.
+  - Trả lời (reply) tin nhắn, thả cảm xúc emoji, thu hồi tin nhắn, tìm kiếm tin nhắn, trạng thái Online/Offline, đang nhập (typing) và đếm tin chưa đọc.
+- **Gọi thoại / Video / Chia sẻ màn hình (WebRTC)**
+  - Gọi trực tiếp 1-1 hoặc gọi nhóm nhiều người ngay trong phòng chat.
+  - Thông báo cuộc gọi đến kèm chuông, thanh thông báo "Cuộc gọi đang diễn ra — Tham gia ngay".
+  - Nút bật/tắt Mic, bật/tắt Camera, Chia sẻ màn hình, Thu nhỏ cuộc gọi để vừa gọi vừa nhắn tin.
+- **Giao diện thân thiện**
+  - Thiết kế ấm áp, hỗ trợ chế độ Sáng/Tối và hiển thị tốt trên cả máy tính lẫn điện thoại.
+
+## Cách chạy
+
+Mở terminal tại thư mục dự án:
+
+```powershell
+cd c:\Users\tacon\Documents\nhantin-noibo
+npm.cmd install
+npm.cmd start
+```
+
+> **Lưu ý trên Windows PowerShell:** dùng `npm.cmd` (thay vì `npm`) nếu máy đang chặn script `.ps1`, hoặc chạy trực tiếp `node src/server.js`.
+
+Mở trình duyệt tại `http://localhost:3000`.
+
+## Cho bạn bè truy cập cùng mạng Wi-Fi / LAN (và gọi điện)
+
+1. Xem địa chỉ **Mạng LAN** in trên màn hình terminal khi khởi động server (ví dụ `http://192.168.1.10:3000`).
+2. **Quan trọng khi gọi Mic/Camera từ máy khác:** Trình duyệt yêu cầu kết nối **HTTPS** trên địa chỉ IP LAN để cho phép truy cập Micro & Camera. Hãy chạy:
+
+```powershell
+npm.cmd run start:https
+```
+
+Server sẽ tự tạo chứng chỉ tự ký (self-signed) trong `data/certs/` và chạy tại `https://<IP-máy-bạn>:3443`. Khi bạn bè mở lần đầu, trình duyệt sẽ hỏi cảnh báo bảo mật do chứng chỉ tự ký — chỉ cần chọn **Nâng cao (Advanced) → Tiếp tục truy cập (Proceed)**.
+
+*(Trên cùng máy chạy server `http://localhost:3000`, gọi thoại/video hoạt động ngay không cần HTTPS.)*
+
+## Chạy kiểm thử tự động
+
+```powershell
+npm.cmd test
+```
