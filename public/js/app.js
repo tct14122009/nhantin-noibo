@@ -2558,24 +2558,41 @@
     });
 
     // Screenshot / Save / Print shortcut detection
+    let lastMetaShiftMs = 0;
     window.addEventListener('keyup', (e) => {
-      if (e.key === 'PrintScreen') {
+      if (e.key === 'PrintScreen' || e.code === 'PrintScreen') {
         reportCaptureAttempt('screenshot');
       }
     });
     window.addEventListener('keydown', (e) => {
       const key = String(e.key || '');
       const lower = key.toLowerCase();
-      if (key === 'PrintScreen') {
+      if (
+        (e.metaKey && e.shiftKey) ||
+        (key === 'Meta' && e.shiftKey) ||
+        (key === 'Shift' && e.metaKey)
+      ) {
+        lastMetaShiftMs = Date.now();
+      }
+      if (key === 'PrintScreen' || e.code === 'PrintScreen') {
         reportCaptureAttempt('screenshot');
       } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && ['3', '4', '5'].includes(key)) {
         reportCaptureAttempt('screenshot');
       } else if (e.metaKey && e.shiftKey && lower === 's') {
+        lastMetaShiftMs = 0;
         reportCaptureAttempt('snip');
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && lower === 'p') {
         reportCaptureAttempt('print');
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && lower === 's') {
         reportCaptureAttempt('save');
+      }
+    });
+    // Windows 10/11 intercepts the 'S' in Win+Shift+S before it reaches the browser,
+    // so detect Meta+Shift followed immediately by window blur (Snipping Tool overlay).
+    window.addEventListener('blur', () => {
+      if (lastMetaShiftMs > 0 && Date.now() - lastMetaShiftMs < 1500) {
+        lastMetaShiftMs = 0;
+        reportCaptureAttempt('snip');
       }
     });
     window.addEventListener('beforeprint', () => {

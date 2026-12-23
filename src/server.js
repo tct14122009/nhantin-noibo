@@ -1489,7 +1489,7 @@ function attachSocketIO(server) {
         const sysMsg = createSystemMessage(convId, userId, text, 'system');
         io.to(`conv:${convId}`).emit('message:new', sysMsg);
         emitConversationUpdate(convId, 'conversation:updated');
-        socket.to(`conv:${convId}`).emit('security:alert', {
+        io.to(`conv:${convId}`).emit('security:alert', {
           conversationId: convId,
           userId,
           displayName: name,
