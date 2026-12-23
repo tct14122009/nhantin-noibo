@@ -677,6 +677,58 @@ async function run() {
     assert.equal(wipedMsg.isExpired, true);
     assert.equal(wipedMsg.content, '');
 
+    // 10m. Media Gallery (images, files/audio, links, excludes deleted/expired, non-member 403)
+    const imgForm = new FormData();
+    imgForm.append('file', new Blob([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])], { type: 'image/png' }), 'photo.png');
+    const imgUp = await fetch(`${baseUrl}/api/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${t1}` },
+      body: imgForm,
+    });
+    assert.equal(imgUp.status, 201);
+    const imgData = await imgUp.json();
+    assert.equal(imgData.msgType, 'image');
+
+    await new Promise((res) =>
+      s1.emit('message:send', { conversationId: dmId, msgType: 'image', content: 'Xem https://example.com/album nhé!', fileUrl: imgData.url, fileName: imgData.fileName, fileSize: imgData.fileSize }, res)
+    );
+    await new Promise((res) =>
+      s1.emit('message:send', { conversationId: dmId, msgType: 'file', fileUrl: upData.url, fileName: upData.fileName, fileSize: upData.fileSize }, res)
+    );
+
+    const mediaNonMem = await apiJson(baseUrl, `/api/conversations/${dmId}/media`, { token: t3 });
+    assert.equal(mediaNonMem.status, 403);
+
+    const mediaRes = await apiJson(baseUrl, `/api/conversations/${dmId}/media`, { token: t1 });
+    assert.equal(mediaRes.status, 200);
+    assert.ok(mediaRes.data.images.some((i) => i.url === imgData.url));
+    assert.ok(mediaRes.data.files.some((f) => f.url === upData.url));
+    assert.ok(mediaRes.data.files.some((f) => f.msgType === 'audio'));
+    assert.ok(mediaRes.data.links.some((l) => l.url === 'https://example.com/album' && l.host === 'example.com'));
+    // Expired message must not appear in gallery
+    assert.ok(!mediaRes.data.links.some((l) => l.messageId === ttlMsgAck.message.id));
+
+    // 10n. PWA manifest, service worker & PNG icons
+    const manifestRes = await fetch(`${baseUrl}/manifest.json`);
+    assert.equal(manifestRes.status, 200);
+    const manifestJson = await manifestRes.json();
+    assert.equal(manifestJson.short_name, 'Tụ Họp');
+    assert.equal(manifestJson.display, 'standalone');
+    assert.ok(manifestJson.icons.length >= 2);
+
+    const swRes = await fetch(`${baseUrl}/sw.js`);
+    assert.equal(swRes.status, 200);
+    assert.ok((await swRes.text()).includes('notificationclick'));
+
+    for (const iconPath of ['/icons/icon-192.png', '/icons/icon-512.png']) {
+      const iRes = await fetch(`${baseUrl}${iconPath}`);
+      assert.equal(iRes.status, 200);
+      const buf = Buffer.from(await iRes.arrayBuffer());
+      assert.deepEqual(Array.from(buf.subarray(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10]);
+    }
+    const svgIconRes = await fetch(`${baseUrl}/icons/icon.svg`);
+    assert.equal(svgIconRes.status, 200);
+
     // 11. Legacy DB auto-migration test (in a subprocess against an old schema DB)
     const legacyDbPath = path.join(tmpDir, 'legacy.db');
     const { DatabaseSync } = require('node:sqlite');

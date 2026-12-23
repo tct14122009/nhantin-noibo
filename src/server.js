@@ -903,6 +903,83 @@ app.patch('/api/conversations/:id/theme', requireAuth, (req, res) => {
   });
 });
 
+// Media Gallery: Images, Files/Audio, Links (excluding deleted/expired)
+app.get('/api/conversations/:id/media', requireAuth, (req, res) => {
+  const convId = Number(req.params.id);
+  if (!isConversationMember(convId, req.user.id)) {
+    return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
+  }
+  sweepExpiredMessages();
+
+  const baseSelect = `
+    SELECT m.id, m.msg_type, m.content, m.file_url, m.file_name, m.file_size, m.created_at,
+           COALESCE(NULLIF(cm.nickname, ''), u.display_name) AS sender_name
+    FROM messages m
+    JOIN users u ON u.id = m.sender_id
+    LEFT JOIN conversation_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = m.sender_id
+    WHERE m.conversation_id = ? AND m.is_deleted = 0
+  `;
+
+  const imageRows = db
+    .prepare(`${baseSelect} AND m.msg_type = 'image' AND m.file_url IS NOT NULL ORDER BY m.id DESC LIMIT 60`)
+    .all(convId);
+  const images = imageRows.map((r) => ({
+    messageId: r.id,
+    url: r.file_url,
+    fileName: r.file_name || 'Hình ảnh',
+    fileSize: r.file_size || 0,
+    senderName: r.sender_name,
+    createdAt: r.created_at,
+  }));
+
+  const fileRows = db
+    .prepare(`${baseSelect} AND m.msg_type IN ('file', 'audio') AND m.file_url IS NOT NULL ORDER BY m.id DESC LIMIT 60`)
+    .all(convId);
+  const files = fileRows.map((r) => ({
+    messageId: r.id,
+    url: r.file_url,
+    fileName: r.file_name || (r.msg_type === 'audio' ? 'Tin nhắn thoại' : 'Tệp đính kèm'),
+    fileSize: r.file_size || 0,
+    msgType: r.msg_type,
+    senderName: r.sender_name,
+    createdAt: r.created_at,
+  }));
+
+  const linkRows = db
+    .prepare(`${baseSelect} AND m.msg_type IN ('text', 'image', 'file') AND (m.content LIKE '%http://%' OR m.content LIKE '%https://%') ORDER BY m.id DESC LIMIT 100`)
+    .all(convId);
+  const links = [];
+  const seen = new Set();
+  const urlRe = /https?:\/\/[^\s<>]+/g;
+  for (const r of linkRows) {
+    const matches = String(r.content || '').match(urlRe) || [];
+    for (const rawUrl of matches) {
+      const cleaned = rawUrl.replace(/[.,;!?)]+$/, '');
+      try {
+        const parsed = new URL(cleaned);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+        const key = `${r.id}:${parsed.href}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        links.push({
+          messageId: r.id,
+          url: parsed.href,
+          host: parsed.hostname.replace(/^www\./, ''),
+          snippet: String(r.content || '').slice(0, 120),
+          senderName: r.sender_name,
+          createdAt: r.created_at,
+        });
+        if (links.length >= 60) break;
+      } catch {
+        // skip invalid URLs
+      }
+    }
+    if (links.length >= 60) break;
+  }
+
+  res.json({ images, files, links });
+});
+
 // Messages list (with pagination & search)
 app.get('/api/conversations/:id/messages', requireAuth, (req, res) => {
   const convId = Number(req.params.id);

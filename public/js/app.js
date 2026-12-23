@@ -42,6 +42,9 @@
     messageTtlSeconds: 0,
     draftRoomTheme: 'default',
     draftRoomWallpaper: '',
+    drawerMediaTab: 'images',
+    drawerMediaData: null,
+    notifEnabled: localStorage.getItem('tuhop_notif') !== 'off',
     onlineUserIds: new Set(),
     typingByConv: new Map(), // convId -> Map<userId, displayName>
     searchQuery: '',
@@ -56,6 +59,7 @@
   let isSendingTyping = false;
   let callManager = null;
   let activityManager = null;
+  let deferredInstallPrompt = null;
 
   // Voice recording state
   let mediaRecorder = null;
@@ -173,6 +177,68 @@
   function updateDocumentTitle() {
     const totalUnread = state.conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
     document.title = totalUnread > 0 ? `(${totalUnread}) ${state.baseTitle}` : state.baseTitle;
+  }
+
+  function updateNotifToggleUI() {
+    const btn = $('notif-toggle');
+    if (!btn) return;
+    const supported = 'Notification' in window;
+    const granted = supported && Notification.permission === 'granted' && state.notifEnabled;
+    btn.classList.toggle('active', granted);
+    btn.title = granted
+      ? 'Thông báo nổi đang bật (bấm để tắt)'
+      : 'Bật thông báo nổi khi có tin mới / cuộc gọi';
+  }
+
+  function notifyBrowser({ title, body, conversationId, tag = 'tuhop-msg' }) {
+    if (!state.notifEnabled || !('Notification' in window) || Notification.permission !== 'granted') {
+      return;
+    }
+    const opts = {
+      body: String(body || '').slice(0, 140),
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      tag,
+      renotify: true,
+      data: { conversationId },
+    };
+    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.ready
+        .then((reg) => reg.showNotification(title, opts))
+        .catch(() => {});
+      return;
+    }
+    try {
+      const n = new Notification(title, opts);
+      n.onclick = () => {
+        window.focus();
+        if (conversationId) selectConversation(conversationId);
+        n.close();
+      };
+    } catch {
+      // ignore notification errors
+    }
+  }
+
+  function registerPWA() {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+      navigator.serviceWorker.addEventListener('message', (ev) => {
+        if (ev.data?.type === 'OPEN_CONVERSATION' && ev.data.conversationId && state.user) {
+          selectConversation(ev.data.conversationId);
+        }
+      });
+    }
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      $('pwa-install-btn')?.classList.remove('hidden');
+    });
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      $('pwa-install-btn')?.classList.add('hidden');
+      showToast('Đã cài Tụ Họp vào thiết bị!');
+    });
   }
 
   async function api(url, options = {}) {
@@ -483,11 +549,37 @@
             lastMessageId: msg.id,
           });
         }
+        if (
+          !$('info-drawer').classList.contains('hidden') &&
+          (msg.msgType === 'image' || msg.msgType === 'file' || msg.msgType === 'audio' || /https?:\/\//.test(msg.content || ''))
+        ) {
+          loadDrawerMedia(state.activeConvId);
+        }
       } else if (msg.senderId !== state.user.id && msg.msgType !== 'system') {
         playMessageSound();
       }
-      if (document.hidden && msg.senderId !== state.user.id && msg.msgType !== 'system') {
+
+      if (msg.senderId !== state.user.id && msg.msgType !== 'system' && (document.hidden || !isCurrent)) {
         playMessageSound();
+        const conv = getConversationById(msg.conversationId);
+        const bodyText =
+          msg.msgType === 'image'
+            ? '[Hình ảnh]'
+            : msg.msgType === 'audio'
+              ? '[Tin nhắn thoại]'
+              : msg.msgType === 'sticker'
+                ? '[Sticker]'
+                : msg.msgType === 'file'
+                  ? `[Tệp] ${msg.fileName || ''}`
+                  : msg.msgType === 'poll'
+                    ? `📊 ${msg.content}`
+                    : msg.content;
+        notifyBrowser({
+          title: conv?.type === 'group' ? `${msg.sender?.displayName || 'Bạn'} · ${conv.name}` : msg.sender?.displayName || 'Tin nhắn mới',
+          body: bodyText,
+          conversationId: msg.conversationId,
+          tag: `msg-${msg.conversationId}`,
+        });
       }
     });
 
@@ -583,7 +675,17 @@
 
     // Call signaling events
     socket.on('call:active-list', ({ calls }) => callManager?.setActiveCallList(calls));
-    socket.on('call:incoming', (payload) => callManager?.handleIncomingCall(payload));
+    socket.on('call:incoming', (payload) => {
+      callManager?.handleIncomingCall(payload);
+      if (document.hidden) {
+        notifyBrowser({
+          title: `📞 Cuộc gọi ${payload.callType === 'video' ? 'video' : 'thoại'} đến`,
+          body: `${payload.caller?.displayName || 'Bạn bè'} đang gọi trong ${payload.convName || 'phòng chat'}`,
+          conversationId: payload.conversationId,
+          tag: `call-${payload.conversationId}`,
+        });
+      }
+    });
     socket.on('call:state', (payload) => {
       callManager?.handleCallState(payload);
       renderConversations();
@@ -794,7 +896,10 @@
     renderActivityBanner();
     renderTypingBar();
 
-    if (!$('info-drawer').classList.contains('hidden')) renderInfoDrawer();
+    if (!$('info-drawer').classList.contains('hidden')) {
+      renderInfoDrawer();
+      loadDrawerMedia(state.activeConvId);
+    }
     activityManager?.handleConversationChange();
 
     await loadMessages(state.activeConvId, { reset: true });
@@ -2016,6 +2121,21 @@
     }
     body.appendChild(list);
 
+    // Media Gallery section (Images / Files / Links)
+    body.appendChild(Object.assign(document.createElement('hr'), { className: 'divider' }));
+    const mediaHead = document.createElement('div');
+    mediaHead.className = 'drawer-section-head';
+    const mediaTitle = document.createElement('span');
+    mediaTitle.textContent = 'Kho Ảnh / Tệp / Link';
+    mediaHead.appendChild(mediaTitle);
+    body.appendChild(mediaHead);
+
+    const mediaBox = document.createElement('div');
+    mediaBox.id = 'drawer-media-box';
+    mediaBox.className = 'media-section';
+    body.appendChild(mediaBox);
+    renderDrawerMediaBox();
+
     if (!isDm) {
       const actions = document.createElement('div');
       actions.style.display = 'flex';
@@ -2054,6 +2174,146 @@
       }
 
       body.appendChild(actions);
+    }
+  }
+
+  async function loadDrawerMedia(convId) {
+    if (!convId) return;
+    try {
+      const data = await api(`/api/conversations/${convId}/media`);
+      if (convId !== state.activeConvId) return;
+      state.drawerMediaData = data;
+      renderDrawerMediaBox();
+    } catch {
+      // ignore transient errors
+    }
+  }
+
+  function renderDrawerMediaBox() {
+    const box = $('drawer-media-box');
+    if (!box) return;
+    box.innerHTML = '';
+
+    const data = state.drawerMediaData || { images: [], files: [], links: [] };
+    const tabs = document.createElement('div');
+    tabs.className = 'media-tabs';
+    const defs = [
+      { key: 'images', label: `Ảnh (${data.images?.length || 0})` },
+      { key: 'files', label: `Tệp (${data.files?.length || 0})` },
+      { key: 'links', label: `Link (${data.links?.length || 0})` },
+    ];
+    for (const d of defs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `media-tab${state.drawerMediaTab === d.key ? ' active' : ''}`;
+      btn.textContent = d.label;
+      btn.addEventListener('click', () => {
+        state.drawerMediaTab = d.key;
+        renderDrawerMediaBox();
+      });
+      tabs.appendChild(btn);
+    }
+    box.appendChild(tabs);
+
+    if (state.drawerMediaTab === 'images') {
+      const imgs = data.images || [];
+      if (imgs.length === 0) {
+        box.appendChild(Object.assign(document.createElement('div'), { className: 'media-empty', textContent: 'Chưa có ảnh nào trong phòng.' }));
+        return;
+      }
+      const grid = document.createElement('div');
+      grid.className = 'media-img-grid';
+      for (const item of imgs) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'media-thumb';
+        btn.title = `${item.senderName} · ${formatDateLabel(item.createdAt)}`;
+        const img = document.createElement('img');
+        img.src = item.url;
+        img.alt = item.fileName || 'Hình ảnh';
+        img.loading = 'lazy';
+        btn.appendChild(img);
+        btn.addEventListener('click', () => openLightbox(item.url, item.fileName));
+        grid.appendChild(btn);
+      }
+      box.appendChild(grid);
+    } else if (state.drawerMediaTab === 'files') {
+      const files = data.files || [];
+      if (files.length === 0) {
+        box.appendChild(Object.assign(document.createElement('div'), { className: 'media-empty', textContent: 'Chưa có tệp hoặc bản ghi âm nào.' }));
+        return;
+      }
+      const list = document.createElement('div');
+      list.className = 'media-file-list';
+      for (const f of files) {
+        const a = document.createElement('a');
+        a.className = 'media-file-item';
+        a.href = f.url;
+        a.download = f.fileName || 'tep-dinh-kem';
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        const title = document.createElement('div');
+        title.className = 'media-item-title';
+        title.textContent = `${f.msgType === 'audio' ? '🎙️ ' : '📄 '}${f.fileName}`;
+        const meta = document.createElement('div');
+        meta.className = 'media-item-meta';
+        const s = document.createElement('span');
+        s.textContent = f.senderName;
+        const sz = document.createElement('span');
+        sz.textContent = `${formatFileSize(f.fileSize)} · ${formatDateLabel(f.createdAt)}`;
+        meta.appendChild(s);
+        meta.appendChild(sz);
+        a.appendChild(title);
+        a.appendChild(meta);
+        list.appendChild(a);
+      }
+      box.appendChild(list);
+    } else {
+      const links = data.links || [];
+      if (links.length === 0) {
+        box.appendChild(Object.assign(document.createElement('div'), { className: 'media-empty', textContent: 'Chưa có link nào được chia sẻ.' }));
+        return;
+      }
+      const list = document.createElement('div');
+      list.className = 'media-link-list';
+      for (const l of links) {
+        const card = document.createElement('div');
+        card.className = 'media-link-item';
+        const host = document.createElement('div');
+        host.className = 'media-link-host';
+        host.textContent = `🔗 ${l.host}`;
+        const urlTxt = document.createElement('div');
+        urlTxt.className = 'media-item-title';
+        urlTxt.textContent = l.url;
+        const meta = document.createElement('div');
+        meta.className = 'media-item-meta';
+        meta.textContent = `${l.senderName} · ${formatDateLabel(l.createdAt)}`;
+        const acts = document.createElement('div');
+        acts.className = 'media-link-actions';
+        const openA = document.createElement('a');
+        openA.className = 'btn btn-soft btn-sm';
+        openA.href = l.url;
+        openA.target = '_blank';
+        openA.rel = 'noopener noreferrer';
+        openA.textContent = 'Mở link';
+        const jumpBtn = document.createElement('button');
+        jumpBtn.type = 'button';
+        jumpBtn.className = 'btn btn-outline btn-sm';
+        jumpBtn.textContent = 'Tới tin';
+        jumpBtn.addEventListener('click', () => {
+          const el = document.querySelector(`.msg-row[data-message-id="${l.messageId}"]`);
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          else showToast('Tin nhắn này ở trang cũ hơn — hãy bấm "Xem tin nhắn cũ hơn".');
+        });
+        acts.appendChild(openA);
+        acts.appendChild(jumpBtn);
+        card.appendChild(host);
+        card.appendChild(urlTxt);
+        card.appendChild(meta);
+        card.appendChild(acts);
+        list.appendChild(card);
+      }
+      box.appendChild(list);
     }
   }
 
@@ -2481,6 +2741,39 @@
     });
 
     // Top controls
+    $('notif-toggle').addEventListener('click', async () => {
+      if (!('Notification' in window)) {
+        showToast('Trình duyệt không hỗ trợ thông báo nổi.', true);
+        return;
+      }
+      if (Notification.permission === 'denied') {
+        showToast('Bạn đang chặn thông báo. Hãy bật lại trong phần cài đặt trình duyệt.', true);
+        return;
+      }
+      if (Notification.permission === 'default') {
+        const perm = await Notification.requestPermission();
+        if (perm === 'granted') {
+          state.notifEnabled = true;
+          localStorage.setItem('tuhop_notif', 'on');
+          showToast('Đã bật thông báo nổi!');
+        } else {
+          showToast('Chưa cấp quyền thông báo.', true);
+        }
+        updateNotifToggleUI();
+        return;
+      }
+      state.notifEnabled = !state.notifEnabled;
+      localStorage.setItem('tuhop_notif', state.notifEnabled ? 'on' : 'off');
+      updateNotifToggleUI();
+      showToast(state.notifEnabled ? 'Đã bật thông báo nổi.' : 'Đã tắt thông báo nổi.');
+    });
+    $('pwa-install-btn').addEventListener('click', async () => {
+      if (!deferredInstallPrompt) return;
+      deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice.catch(() => {});
+      deferredInstallPrompt = null;
+      $('pwa-install-btn').classList.add('hidden');
+    });
     $('theme-toggle').addEventListener('click', toggleTheme);
     $('logout-btn').addEventListener('click', () => logout());
     $('admin-btn').addEventListener('click', openAdminModal);
@@ -2541,7 +2834,10 @@
     $('info-drawer-btn').addEventListener('click', () => {
       const drawer = $('info-drawer');
       drawer.classList.toggle('hidden');
-      if (!drawer.classList.contains('hidden')) renderInfoDrawer();
+      if (!drawer.classList.contains('hidden')) {
+        renderInfoDrawer();
+        loadDrawerMedia(state.activeConvId);
+      }
     });
     $('drawer-close-btn').addEventListener('click', () => $('info-drawer').classList.add('hidden'));
     $('audio-call-btn').addEventListener('click', () => {
@@ -2982,6 +3278,8 @@
       onStateChange: () => renderActivityBanner(),
     });
     bindEvents();
+    updateNotifToggleUI();
+    registerPWA();
     setInterval(updateTtlCountdowns, 1000);
 
     if (!state.token) {
