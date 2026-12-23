@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "Tụ Họp - Trang web nhắn tin nội bộ và gọi thoại/video cho nhóm bạn",
   "main": "src/server.js",
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "scripts": {
     "start": "node src/server.js",
     "start:https": "node src/server.js --https",

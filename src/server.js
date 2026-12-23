@@ -20,12 +20,15 @@ const {
   getConversationMemberIds,
   formatMessage,
   getMessageReactions,
+  getPollByMessageId,
+  getPinnedMessages,
   getConversationDetail,
   getUserConversations,
   createSystemMessage,
 } = require('./db');
 const { signToken, verifyToken, pickAvatarColor, requireAuth, requireAdmin } = require('./auth');
 const { CallManager } = require('./callManager');
+const { ActivityManager } = require('./activityManager');
 
 const ROOT_DIR = path.join(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
@@ -103,12 +106,13 @@ app.use((req, res, next) => {
 
 // Serve uploads safely (prevent stored XSS for html/svg/js/etc.)
 const SAFE_INLINE_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif']);
+const SAFE_INLINE_AUDIO_EXTS = new Set(['.webm', '.ogg', '.mp3', '.m4a', '.wav', '.opus']);
 app.use(
   '/uploads',
   (req, res, next) => {
     const ext = path.extname(req.path || '').toLowerCase();
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    if (!SAFE_INLINE_IMAGE_EXTS.has(ext)) {
+    if (!SAFE_INLINE_IMAGE_EXTS.has(ext) && !SAFE_INLINE_AUDIO_EXTS.has(ext)) {
       res.setHeader('Content-Disposition', 'attachment');
     }
     next();
@@ -150,6 +154,7 @@ function fixUtf8Filename(name) {
 // ---------- In-memory State ----------
 const onlineUsers = new Map(); // userId -> Set<socketId>
 const callManager = new CallManager();
+const activityManager = new ActivityManager();
 let io = null;
 
 function isUserOnline(userId) {
@@ -175,6 +180,7 @@ function enrichConversationForViewer(conv) {
     members,
     otherUser,
     activeCall: callManager.getCallSummary(conv.id),
+    activities: activityManager.getRoomActivities(conv.id),
   };
 }
 
@@ -339,6 +345,12 @@ app.patch('/api/auth/profile', requireAuth, (req, res) => {
       typeof req.body?.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(req.body.avatarColor)
         ? req.body.avatarColor
         : req.user.avatarColor;
+    const avatarUrl =
+      typeof req.body?.avatarUrl === 'string'
+        ? req.body.avatarUrl === '' || req.body.avatarUrl.startsWith('/uploads/')
+          ? req.body.avatarUrl
+          : req.user.avatarUrl
+        : req.user.avatarUrl;
     const currentPassword = String(req.body?.currentPassword || '');
     const newPassword = String(req.body?.newPassword || '');
 
@@ -358,8 +370,8 @@ app.patch('/api/auth/profile', requireAuth, (req, res) => {
     }
 
     db.prepare(
-      'UPDATE users SET display_name = ?, status_text = ?, avatar_color = ? WHERE id = ?'
-    ).run(displayName, statusText, avatarColor, req.user.id);
+      'UPDATE users SET display_name = ?, status_text = ?, avatar_color = ?, avatar_url = ? WHERE id = ?'
+    ).run(displayName, statusText, avatarColor, avatarUrl, req.user.id);
 
     const updated = sanitizeUser(getUserById(req.user.id));
     if (io) {
@@ -745,6 +757,43 @@ app.delete('/api/conversations/:id/members/:userId', requireAuth, (req, res) => 
   res.json({ ok: true });
 });
 
+// Set nickname for a member in a conversation
+app.patch('/api/conversations/:id/nicknames', requireAuth, (req, res) => {
+  const convId = Number(req.params.id);
+  const targetUserId = Number(req.body?.targetUserId);
+  const nickname = String(req.body?.nickname || '').trim().slice(0, 40);
+
+  if (!convId || !isConversationMember(convId, req.user.id)) {
+    return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
+  }
+  if (!targetUserId || !isConversationMember(convId, targetUserId)) {
+    return res.status(404).json({ error: 'Người dùng không thuộc cuộc trò chuyện này.' });
+  }
+
+  db.prepare('UPDATE conversation_members SET nickname = ? WHERE conversation_id = ? AND user_id = ?').run(
+    nickname,
+    convId,
+    targetUserId
+  );
+
+  const targetUser = getUserById(targetUserId);
+  const targetLabel = targetUser ? targetUser.display_name : 'thành viên';
+  const sysText = nickname
+    ? `${req.user.displayName} đã đặt biệt danh cho ${targetLabel} là "${nickname}"`
+    : `${req.user.displayName} đã xóa biệt danh của ${targetLabel}`;
+  const sysMsg = createSystemMessage(convId, req.user.id, sysText, 'system');
+
+  if (io) {
+    io.to(`conv:${convId}`).emit('message:new', sysMsg);
+  }
+  emitConversationUpdate(convId, 'conversation:updated');
+
+  res.json({
+    ok: true,
+    conversation: enrichConversationForViewer(getConversationDetail(convId, req.user.id)),
+  });
+});
+
 // Messages list (with pagination & search)
 app.get('/api/conversations/:id/messages', requireAuth, (req, res) => {
   const convId = Number(req.params.id);
@@ -803,13 +852,16 @@ app.post('/api/upload', requireAuth, (req, res) => {
 
     const fileName = fixUtf8Filename(req.file.originalname);
     const ext = path.extname(req.file.filename).toLowerCase();
-    const isSafeImage = SAFE_INLINE_IMAGE_EXTS.has(ext) && (req.file.mimetype || '').startsWith('image/');
+    const mime = req.file.mimetype || '';
+    const isSafeImage = SAFE_INLINE_IMAGE_EXTS.has(ext) && mime.startsWith('image/');
+    const isSafeAudio = SAFE_INLINE_AUDIO_EXTS.has(ext) && (mime.startsWith('audio/') || mime === 'video/webm');
+    const msgType = isSafeImage ? 'image' : isSafeAudio ? 'audio' : 'file';
 
     res.status(201).json({
       url: `/uploads/${req.file.filename}`,
       fileName,
       fileSize: req.file.size,
-      msgType: isSafeImage ? 'image' : 'file',
+      msgType,
     });
   });
 });
@@ -880,17 +932,19 @@ function attachSocketIO(server) {
           return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
         }
 
-        const msgType = ['text', 'image', 'file'].includes(payload?.msgType) ? payload.msgType : 'text';
+        const msgType = ['text', 'image', 'file', 'audio', 'sticker'].includes(payload?.msgType)
+          ? payload.msgType
+          : 'text';
         const content = String(payload?.content || '').trim().slice(0, 4000);
         const fileUrl = typeof payload?.fileUrl === 'string' && payload.fileUrl.startsWith('/uploads/') ? payload.fileUrl : null;
         const fileName = payload?.fileName ? String(payload.fileName).slice(0, 200) : null;
         const fileSize = Number.isFinite(Number(payload?.fileSize)) ? Number(payload.fileSize) : null;
         let replyToId = payload?.replyToId ? Number(payload.replyToId) : null;
 
-        if (msgType === 'text' && !content) {
+        if ((msgType === 'text' || msgType === 'sticker') && !content) {
           return cb?.({ ok: false, error: 'Nội dung tin nhắn trống.' });
         }
-        if ((msgType === 'image' || msgType === 'file') && !fileUrl) {
+        if ((msgType === 'image' || msgType === 'file' || msgType === 'audio') && !fileUrl) {
           return cb?.({ ok: false, error: 'Thiếu đường dẫn tệp đính kèm.' });
         }
 
@@ -942,7 +996,7 @@ function attachSocketIO(server) {
           return cb?.({ ok: false, error: 'Bạn chỉ có thể thu hồi tin nhắn của chính mình.' });
         }
 
-        db.prepare("UPDATE messages SET is_deleted = 1, content = '', file_url = NULL, file_name = NULL, file_size = NULL WHERE id = ?").run(
+        db.prepare("UPDATE messages SET is_deleted = 1, is_pinned = 0, pinned_at = NULL, content = '', file_url = NULL, file_name = NULL, file_size = NULL WHERE id = ?").run(
           messageId
         );
         db.prepare('DELETE FROM message_reactions WHERE message_id = ?').run(messageId);
@@ -950,12 +1004,202 @@ function attachSocketIO(server) {
         io.to(`conv:${msg.conversation_id}`).emit('message:deleted', {
           messageId,
           conversationId: msg.conversation_id,
+          pinnedMessages: getPinnedMessages(msg.conversation_id),
         });
         emitConversationUpdate(msg.conversation_id, 'conversation:updated');
         cb?.({ ok: true });
       } catch (err) {
         console.error('message:delete error:', err);
         cb?.({ ok: false, error: 'Không thể thu hồi tin nhắn.' });
+      }
+    });
+
+    socket.on('message:edit', (payload, cb) => {
+      try {
+        const messageId = Number(payload?.messageId);
+        const content = String(payload?.content || '').trim().slice(0, 4000);
+        if (!messageId || !content) {
+          return cb?.({ ok: false, error: 'Nội dung chỉnh sửa không được để trống.' });
+        }
+
+        const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId);
+        if (!msg || msg.is_deleted === 1) {
+          return cb?.({ ok: false, error: 'Không tìm thấy tin nhắn.' });
+        }
+        if (!isConversationMember(msg.conversation_id, userId) || msg.sender_id !== userId) {
+          return cb?.({ ok: false, error: 'Bạn chỉ có thể sửa tin nhắn của chính mình.' });
+        }
+        if (msg.msg_type !== 'text') {
+          return cb?.({ ok: false, error: 'Chỉ sửa được tin nhắn văn bản.' });
+        }
+
+        db.prepare("UPDATE messages SET content = ?, edited_at = datetime('now') WHERE id = ?").run(
+          content,
+          messageId
+        );
+        const updated = formatMessage(db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId));
+        io.to(`conv:${msg.conversation_id}`).emit('message:edited', {
+          conversationId: msg.conversation_id,
+          message: updated,
+        });
+        emitConversationUpdate(msg.conversation_id, 'conversation:updated');
+        cb?.({ ok: true, message: updated });
+      } catch (err) {
+        console.error('message:edit error:', err);
+        cb?.({ ok: false, error: 'Không thể sửa tin nhắn.' });
+      }
+    });
+
+    socket.on('message:pin', (payload, cb) => {
+      try {
+        const messageId = Number(payload?.messageId);
+        const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId);
+        if (!msg || msg.is_deleted === 1 || !isConversationMember(msg.conversation_id, userId)) {
+          return cb?.({ ok: false, error: 'Không thể ghim tin nhắn này.' });
+        }
+        if (msg.msg_type === 'system' || msg.msg_type === 'call') {
+          return cb?.({ ok: false, error: 'Không thể ghim tin nhắn hệ thống.' });
+        }
+
+        const nextPinned = msg.is_pinned === 1 ? 0 : 1;
+        if (nextPinned === 1) {
+          db.prepare("UPDATE messages SET is_pinned = 1, pinned_by = ?, pinned_at = datetime('now') WHERE id = ?").run(
+            userId,
+            messageId
+          );
+          const freshUser = getUserById(userId);
+          const sysMsg = createSystemMessage(
+            msg.conversation_id,
+            userId,
+            `${freshUser?.display_name || 'Một thành viên'} đã ghim một tin nhắn`,
+            'system'
+          );
+          io.to(`conv:${msg.conversation_id}`).emit('message:new', sysMsg);
+        } else {
+          db.prepare('UPDATE messages SET is_pinned = 0, pinned_by = NULL, pinned_at = NULL WHERE id = ?').run(
+            messageId
+          );
+        }
+
+        const pinnedMessages = getPinnedMessages(msg.conversation_id);
+        io.to(`conv:${msg.conversation_id}`).emit('message:pinned', {
+          conversationId: msg.conversation_id,
+          messageId,
+          isPinned: nextPinned === 1,
+          pinnedMessages,
+        });
+        emitConversationUpdate(msg.conversation_id, 'conversation:updated');
+        cb?.({ ok: true, isPinned: nextPinned === 1, pinnedMessages });
+      } catch (err) {
+        console.error('message:pin error:', err);
+        cb?.({ ok: false, error: 'Không thể ghim/bỏ ghim tin nhắn.' });
+      }
+    });
+
+    socket.on('poll:create', (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !isConversationMember(convId, userId)) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const question = String(payload?.question || '').trim().slice(0, 200);
+        const allowMultiple = Boolean(payload?.allowMultiple);
+        const rawOptions = Array.isArray(payload?.options) ? payload.options : [];
+        const options = [];
+        const seen = new Set();
+        for (const o of rawOptions) {
+          const text = String(o || '').trim().slice(0, 80);
+          if (!text) continue;
+          const key = text.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          options.push(text);
+        }
+        if (!question) {
+          return cb?.({ ok: false, error: 'Vui lòng nhập câu hỏi bình chọn.' });
+        }
+        if (options.length < 2 || options.length > 8) {
+          return cb?.({ ok: false, error: 'Bình chọn cần từ 2 đến 8 lựa chọn khác nhau.' });
+        }
+
+        const msgRes = db
+          .prepare(
+            "INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (?, ?, ?, 'poll')"
+          )
+          .run(convId, userId, question);
+        const messageId = Number(msgRes.lastInsertRowid);
+
+        db.prepare(
+          'INSERT INTO polls (message_id, conversation_id, question, options_json, allow_multiple, created_by) VALUES (?, ?, ?, ?, ?, ?)'
+        ).run(messageId, convId, question, JSON.stringify(options), allowMultiple ? 1 : 0, userId);
+
+        db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(convId);
+        db.prepare(
+          'UPDATE conversation_members SET last_read_message_id = MAX(last_read_message_id, ?) WHERE conversation_id = ? AND user_id = ?'
+        ).run(messageId, convId, userId);
+
+        const formatted = formatMessage(db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId));
+        io.to(`conv:${convId}`).emit('message:new', formatted);
+        emitConversationUpdate(convId, 'conversation:updated');
+        cb?.({ ok: true, message: formatted });
+      } catch (err) {
+        console.error('poll:create error:', err);
+        cb?.({ ok: false, error: 'Không thể tạo bình chọn.' });
+      }
+    });
+
+    socket.on('poll:vote', (payload, cb) => {
+      try {
+        const pollId = Number(payload?.pollId);
+        const optionIndex = Number(payload?.optionIndex);
+        const poll = db.prepare('SELECT * FROM polls WHERE id = ?').get(pollId);
+        if (!poll || !isConversationMember(poll.conversation_id, userId)) {
+          return cb?.({ ok: false, error: 'Không tìm thấy bình chọn.' });
+        }
+        const optionTexts = JSON.parse(poll.options_json || '[]');
+        if (!Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex >= optionTexts.length) {
+          return cb?.({ ok: false, error: 'Lựa chọn không hợp lệ.' });
+        }
+
+        const existing = db
+          .prepare('SELECT 1 FROM poll_votes WHERE poll_id = ? AND option_index = ? AND user_id = ?')
+          .get(pollId, optionIndex, userId);
+
+        if (poll.allow_multiple === 0) {
+          db.prepare('DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?').run(pollId, userId);
+          if (!existing) {
+            db.prepare('INSERT INTO poll_votes (poll_id, option_index, user_id) VALUES (?, ?, ?)').run(
+              pollId,
+              optionIndex,
+              userId
+            );
+          }
+        } else {
+          if (existing) {
+            db.prepare('DELETE FROM poll_votes WHERE poll_id = ? AND option_index = ? AND user_id = ?').run(
+              pollId,
+              optionIndex,
+              userId
+            );
+          } else {
+            db.prepare('INSERT INTO poll_votes (poll_id, option_index, user_id) VALUES (?, ?, ?)').run(
+              pollId,
+              optionIndex,
+              userId
+            );
+          }
+        }
+
+        const updatedPoll = getPollByMessageId(poll.message_id);
+        io.to(`conv:${poll.conversation_id}`).emit('poll:updated', {
+          conversationId: poll.conversation_id,
+          messageId: poll.message_id,
+          poll: updatedPoll,
+        });
+        cb?.({ ok: true, poll: updatedPoll });
+      } catch (err) {
+        console.error('poll:vote error:', err);
+        cb?.({ ok: false, error: 'Không thể bình chọn.' });
       }
     });
 
@@ -1009,10 +1253,198 @@ function attachSocketIO(server) {
         'UPDATE conversation_members SET last_read_message_id = MAX(last_read_message_id, ?) WHERE conversation_id = ? AND user_id = ?'
       ).run(lastMessageId, convId, userId);
 
+      const memberRow = db
+        .prepare('SELECT last_read_message_id FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
+        .get(convId, userId);
+      io.to(`conv:${convId}`).emit('conversation:seen', {
+        conversationId: convId,
+        userId,
+        lastReadMessageId: memberRow ? memberRow.last_read_message_id : lastMessageId,
+      });
+
       const detail = enrichConversationForViewer(getConversationDetail(convId, userId));
       if (detail) {
         io.to(`user:${userId}`).emit('conversation:updated', detail);
       }
+    });
+
+    // ----- Group 3: Interactive Activities (Watch Together, Cờ Caro, Whiteboard) -----
+    socket.on('activity:get', (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !isConversationMember(convId, userId)) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      cb?.({
+        ok: true,
+        watch: activityManager.getWatchState(convId),
+        caro: activityManager.getCaroState(convId),
+        board: activityManager.getBoardState(convId),
+      });
+    });
+
+    // Watch Together
+    socket.on('watch:set-video', (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !isConversationMember(convId, userId)) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const freshUser = sanitizeUser(getUserById(userId));
+      const watch = activityManager.setWatchVideo(convId, payload?.url, freshUser);
+      if (!watch) {
+        return cb?.({ ok: false, error: 'Đường link YouTube không hợp lệ.' });
+      }
+      const sysMsg = createSystemMessage(
+        convId,
+        userId,
+        `${freshUser.displayName} đã mở Xem YouTube chung`,
+        'system'
+      );
+      io.to(`conv:${convId}`).emit('message:new', sysMsg);
+      io.to(`conv:${convId}`).emit('watch:state', { conversationId: convId, watch });
+      emitConversationUpdate(convId, 'conversation:updated');
+      cb?.({ ok: true, watch });
+    });
+
+    socket.on('watch:sync', (payload) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !isConversationMember(convId, userId)) return;
+      const freshUser = sanitizeUser(getUserById(userId));
+      const watch = activityManager.syncWatch(
+        convId,
+        { isPlaying: payload?.isPlaying, currentTime: payload?.currentTime },
+        freshUser
+      );
+      if (watch) {
+        socket.to(`conv:${convId}`).emit('watch:state', { conversationId: convId, watch });
+      }
+    });
+
+    socket.on('watch:stop', (payload) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !isConversationMember(convId, userId)) return;
+      activityManager.stopWatch(convId);
+      io.to(`conv:${convId}`).emit('watch:state', { conversationId: convId, watch: null });
+      emitConversationUpdate(convId, 'conversation:updated');
+    });
+
+    // Cờ Caro
+    socket.on('caro:start', (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !isConversationMember(convId, userId)) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const freshUser = sanitizeUser(getUserById(userId));
+      const game = activityManager.startCaro(convId, freshUser);
+      const sysMsg = createSystemMessage(
+        convId,
+        userId,
+        `${freshUser.displayName} đã mở bàn Cờ Caro (chờ đối thủ)`,
+        'system'
+      );
+      io.to(`conv:${convId}`).emit('message:new', sysMsg);
+      io.to(`conv:${convId}`).emit('caro:state', { conversationId: convId, game });
+      emitConversationUpdate(convId, 'conversation:updated');
+      cb?.({ ok: true, game });
+    });
+
+    socket.on('caro:join', (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !isConversationMember(convId, userId)) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const freshUser = sanitizeUser(getUserById(userId));
+      const res = activityManager.joinCaro(convId, freshUser);
+      if (!res.ok) return cb?.(res);
+      if (res.started) {
+        const sysMsg = createSystemMessage(
+          convId,
+          userId,
+          `${freshUser.displayName} đã tham gia ván Cờ Caro`,
+          'system'
+        );
+        io.to(`conv:${convId}`).emit('message:new', sysMsg);
+      }
+      io.to(`conv:${convId}`).emit('caro:state', { conversationId: convId, game: res.game });
+      emitConversationUpdate(convId, 'conversation:updated');
+      cb?.(res);
+    });
+
+    socket.on('caro:move', (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !isConversationMember(convId, userId)) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const res = activityManager.makeMove(convId, userId, payload?.row, payload?.col);
+      if (!res.ok) return cb?.(res);
+      io.to(`conv:${convId}`).emit('caro:state', { conversationId: convId, game: res.game });
+      if (res.finished) {
+        const text = res.draw
+          ? 'Ván Cờ Caro kết thúc hòa!'
+          : `🏆 ${res.winnerUser.displayName} đã thắng ván Cờ Caro!`;
+        const sysMsg = createSystemMessage(convId, userId, text, 'system');
+        io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        emitConversationUpdate(convId, 'conversation:updated');
+      }
+      cb?.(res);
+    });
+
+    socket.on('caro:reset', (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !isConversationMember(convId, userId)) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const game = activityManager.resetCaro(convId);
+      if (game) {
+        io.to(`conv:${convId}`).emit('caro:state', { conversationId: convId, game });
+      }
+      cb?.({ ok: Boolean(game), game });
+    });
+
+    socket.on('caro:close', (payload) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !isConversationMember(convId, userId)) return;
+      activityManager.closeCaro(convId);
+      io.to(`conv:${convId}`).emit('caro:state', { conversationId: convId, game: null });
+      emitConversationUpdate(convId, 'conversation:updated');
+    });
+
+    // Whiteboard
+    socket.on('draw:open', (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !isConversationMember(convId, userId)) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const freshUser = sanitizeUser(getUserById(userId));
+      const board = activityManager.openBoard(convId, freshUser);
+      io.to(`conv:${convId}`).emit('draw:state', { conversationId: convId, active: true });
+      emitConversationUpdate(convId, 'conversation:updated');
+      cb?.({ ok: true, board });
+    });
+
+    socket.on('draw:stroke', (payload) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !isConversationMember(convId, userId)) return;
+      const freshUser = sanitizeUser(getUserById(userId));
+      const safeStrokes = activityManager.addStrokes(convId, payload?.strokes, freshUser);
+      if (safeStrokes.length > 0) {
+        socket.to(`conv:${convId}`).emit('draw:strokes', { conversationId: convId, strokes: safeStrokes });
+      }
+    });
+
+    socket.on('draw:clear', (payload) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !isConversationMember(convId, userId)) return;
+      const freshUser = sanitizeUser(getUserById(userId));
+      activityManager.clearBoard(convId, freshUser);
+      io.to(`conv:${convId}`).emit('draw:cleared', { conversationId: convId });
+    });
+
+    socket.on('draw:close', (payload) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !isConversationMember(convId, userId)) return;
+      activityManager.closeBoard(convId);
+      io.to(`conv:${convId}`).emit('draw:state', { conversationId: convId, active: false });
+      emitConversationUpdate(convId, 'conversation:updated');
     });
 
     socket.on('typing:start', (payload) => {

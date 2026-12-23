@@ -312,7 +312,16 @@
       }
       this.incomingCall = payload;
       const caller = payload.caller || {};
-      this.elIncomingAvatar.textContent = getInitials(caller.displayName);
+      this.elIncomingAvatar.innerHTML = '';
+      if (caller.avatarUrl) {
+        const img = document.createElement('img');
+        img.src = caller.avatarUrl;
+        img.alt = caller.displayName || '';
+        img.className = 'avatar-img';
+        this.elIncomingAvatar.appendChild(img);
+      } else {
+        this.elIncomingAvatar.textContent = getInitials(caller.displayName);
+      }
       this.elIncomingAvatar.style.background = caller.avatarColor || '#0F766E';
       this.elIncomingName.textContent = caller.displayName || 'Bạn bè';
       const typeLabel = payload.callType === 'video' ? 'cuộc gọi video' : 'cuộc gọi thoại';
@@ -817,6 +826,7 @@
           key: 'local',
           displayName: `${me?.displayName || 'Bạn'} (Bạn)`,
           avatarColor: me?.avatarColor || '#0F766E',
+          avatarUrl: me?.avatarUrl || '',
           stream: localShowVideo ? localStreamForVideo : null,
           mutedAudio: true, // Always mute local playback to avoid echo
           micOff: !this.audioEnabled,
@@ -837,6 +847,7 @@
             key: entry.socketId,
             displayName: entry.info.displayName || 'Bạn bè',
             avatarColor: entry.info.avatarColor || '#C2410C',
+            avatarUrl: entry.info.avatarUrl || '',
             stream: entry.stream,
             showVideo,
             mutedAudio: false,
@@ -850,7 +861,7 @@
       this.updateStatusText();
     }
 
-    buildTile({ displayName, avatarColor, stream, showVideo = null, mutedAudio, micOff, isLocal, isScreen }) {
+    buildTile({ displayName, avatarColor, avatarUrl = '', stream, showVideo = null, mutedAudio, micOff, isLocal, isScreen }) {
       const tile = document.createElement('div');
       tile.className = 'call-tile';
       if (isLocal) tile.classList.add('is-local');
@@ -877,7 +888,15 @@
         const avatar = document.createElement('div');
         avatar.className = 'avatar avatar-lg';
         avatar.style.background = avatarColor;
-        avatar.textContent = getInitials(displayName.replace(/\s*\(Bạn\)$/, ''));
+        if (avatarUrl) {
+          const img = document.createElement('img');
+          img.src = avatarUrl;
+          img.alt = displayName;
+          img.className = 'avatar-img';
+          avatar.appendChild(img);
+        } else {
+          avatar.textContent = getInitials(displayName.replace(/\s*\(Bạn\)$/, ''));
+        }
         avatarWrap.appendChild(avatar);
         tile.appendChild(avatarWrap);
       }

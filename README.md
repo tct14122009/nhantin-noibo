@@ -9,9 +9,15 @@
   - Admin có thể cấp/hạ quyền Admin, khóa/mở khóa tài khoản, đặt lại mật khẩu và xóa nhóm chat.
 - **Nhắn tin 1-1 & Nhóm chat**
   - Tự động tham gia **Phòng Chung** ngay khi đăng ký.
-  - Tạo nhóm mới, đổi tên nhóm, thêm/mời thành viên ra khỏi nhóm, rời nhóm.
-  - Gửi ảnh (kéo thả, dán từ clipboard hoặc chọn tệp) & tệp đính kèm tối đa 15MB.
+  - Tạo nhóm mới, đổi tên nhóm, thêm/mời thành viên ra khỏi nhóm, rời nhóm, **đặt biệt danh** riêng trong từng cuộc trò chuyện.
+  - Gửi ảnh (kéo thả, dán từ clipboard hoặc chọn tệp), tệp đính kèm (tối đa 15MB), **tin nhắn thoại** (ghi âm trực tiếp), và **bộ Sticker tiếng Việt**.
+  - **Tạo bình chọn (Poll)** (chọn 1 hoặc nhiều đáp án), **ghim tin nhắn**, **sửa tin nhắn đã gửi**, **tag `@username`** có gợi ý tự động, **trạng thái Đã xem** bằng avatar nhỏ, và **xem trước link YouTube** ngay trong khung chat.
+  - **Upload ảnh đại diện thật** trong phần Hồ sơ cá nhân.
   - Trả lời (reply) tin nhắn, thả cảm xúc emoji, thu hồi tin nhắn, tìm kiếm tin nhắn, trạng thái Online/Offline, đang nhập (typing) và đếm tin chưa đọc.
+- **Giải trí cùng hội bạn**
+  - **Xem YouTube chung (Watch Together)**: dán link YouTube, cả phòng cùng xem đồng bộ (phát/tạm dừng/tua).
+  - **Cờ Caro 15×15**: mời bạn đấu trực tiếp trong phòng chat, tự nhận diện 5 quân thắng và đếm điểm.
+  - **Bảng vẽ chung**: vẽ tự do theo thời gian thực (hỗ trợ chuột & cảm ứng), tẩy/đổi màu/cỡ nét và gửi thẳng bức vẽ vào chat.
 - **Gọi thoại / Video / Chia sẻ màn hình (WebRTC)**
   - Gọi trực tiếp 1-1 hoặc gọi nhóm nhiều người ngay trong phòng chat.
   - Thông báo cuộc gọi đến kèm chuông, thanh thông báo "Cuộc gọi đang diễn ra — Tham gia ngay".

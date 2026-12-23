@@ -395,7 +395,211 @@ async function run() {
     });
     assert.equal(removeRes.status, 200);
 
-    // 11. HTTPS boot test
+    // ========== NEW GROUP 2 & 3 TESTS ==========
+    // 10b. Avatar URL update & Nickname update
+    const profRes = await apiJson(baseUrl, '/api/auth/profile', {
+      method: 'PATCH',
+      token: t1,
+      body: { avatarUrl: upData.url },
+    });
+    assert.equal(profRes.status, 200);
+    assert.equal(profRes.data.user.avatarUrl, upData.url);
+
+    const nickRes = await apiJson(baseUrl, `/api/conversations/${dmId}/nicknames`, {
+      method: 'PATCH',
+      token: t1,
+      body: { targetUserId: r2.data.user.id, nickname: 'Bob Đại Ca' },
+    });
+    assert.equal(nickRes.status, 200);
+    assert.equal(nickRes.data.conversation.otherUser.nickname, 'Bob Đại Ca');
+
+    // 10c. Voice (audio) upload + inline serving
+    const audioForm = new FormData();
+    audioForm.append('file', new Blob(['fake-audio-bytes'], { type: 'audio/webm' }), 'voice.webm');
+    const audioUp = await fetch(`${baseUrl}/api/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${t1}` },
+      body: audioForm,
+    });
+    assert.equal(audioUp.status, 201);
+    const audioData = await audioUp.json();
+    assert.equal(audioData.msgType, 'audio');
+    const audioDl = await fetch(`${baseUrl}${audioData.url}`);
+    assert.equal(audioDl.status, 200);
+    assert.equal(audioDl.headers.get('content-disposition'), null);
+
+    // Send audio & sticker messages
+    const audioMsgAck = await new Promise((resolve) =>
+      s1.emit('message:send', { conversationId: dmId, msgType: 'audio', fileUrl: audioData.url, fileName: audioData.fileName, fileSize: audioData.fileSize }, resolve)
+    );
+    assert.equal(audioMsgAck.ok, true);
+    assert.equal(audioMsgAck.message.msgType, 'audio');
+
+    const stickerAck = await new Promise((resolve) =>
+      s1.emit('message:send', { conversationId: dmId, msgType: 'sticker', content: 'cafe' }, resolve)
+    );
+    assert.equal(stickerAck.ok, true);
+    assert.equal(stickerAck.message.msgType, 'sticker');
+
+    // 10d. Edit message (sender OK, non-sender rejected) & Pin/Unpin
+    const textAck = await new Promise((resolve) =>
+      s1.emit('message:send', { conversationId: dmId, msgType: 'text', content: 'Bản nháp cũ' }, resolve)
+    );
+    assert.equal(textAck.ok, true);
+
+    const badEditAck = await new Promise((resolve) =>
+      s2.emit('message:edit', { messageId: textAck.message.id, content: 'Sửa lén' }, resolve)
+    );
+    assert.equal(badEditAck.ok, false);
+
+    const editEventP = waitForEvent(s2, 'message:edited', 4000, (e) => e.message.id === textAck.message.id);
+    const goodEditAck = await new Promise((resolve) =>
+      s1.emit('message:edit', { messageId: textAck.message.id, content: 'Nội dung đã sửa!' }, resolve)
+    );
+    assert.equal(goodEditAck.ok, true);
+    assert.ok(goodEditAck.message.editedAt);
+    const editEv = await editEventP;
+    assert.equal(editEv.message.content, 'Nội dung đã sửa!');
+
+    const pinEventP = waitForEvent(s2, 'message:pinned', 4000, (e) => e.messageId === textAck.message.id && e.isPinned === true);
+    const pinAck = await new Promise((resolve) => s1.emit('message:pin', { messageId: textAck.message.id }, resolve));
+    assert.equal(pinAck.ok, true);
+    assert.equal(pinAck.isPinned, true);
+    const pinEv = await pinEventP;
+    assert.equal(pinEv.pinnedMessages.length, 1);
+
+    const unpinAck = await new Promise((resolve) => s2.emit('message:pin', { messageId: textAck.message.id }, resolve));
+    assert.equal(unpinAck.ok, true);
+    assert.equal(unpinAck.isPinned, false);
+
+    // 10e. Seen broadcast
+    const seenP = waitForEvent(s1, 'conversation:seen', 4000, (e) => e.conversationId === dmId && e.userId === r2.data.user.id);
+    s2.emit('conversation:read', { conversationId: dmId, lastMessageId: textAck.message.id });
+    const seenEv = await seenP;
+    assert.equal(seenEv.lastReadMessageId, textAck.message.id);
+
+    // 10f. Poll creation & single-choice / multi-choice voting
+    const pollAck = await new Promise((resolve) =>
+      s1.emit('poll:create', { conversationId: dmId, question: 'Tối nay ăn gì?', options: ['Lẩu', 'Nướng', 'Phở'], allowMultiple: false }, resolve)
+    );
+    assert.equal(pollAck.ok, true);
+    const pollId = pollAck.message.poll.id;
+
+    const vote1P = waitForEvent(s1, 'poll:updated', 4000, (e) => e.poll.id === pollId && e.poll.options[0].count === 1);
+    const vote1 = await new Promise((resolve) => s2.emit('poll:vote', { pollId, optionIndex: 0 }, resolve));
+    assert.equal(vote1.ok, true);
+    await vote1P;
+
+    // Switching vote in single-choice poll removes previous vote
+    const vote2 = await new Promise((resolve) => s2.emit('poll:vote', { pollId, optionIndex: 1 }, resolve));
+    assert.equal(vote2.ok, true);
+    assert.equal(vote2.poll.options[0].count, 0);
+    assert.equal(vote2.poll.options[1].count, 1);
+
+    const multiPoll = await new Promise((resolve) =>
+      s1.emit('poll:create', { conversationId: dmId, question: 'Chọn đồ uống?', options: ['Cà phê', 'Trà sữa'], allowMultiple: true }, resolve)
+    );
+    assert.equal(multiPoll.ok, true);
+    const mpId = multiPoll.message.poll.id;
+    await new Promise((resolve) => s1.emit('poll:vote', { pollId: mpId, optionIndex: 0 }, resolve));
+    const mv2 = await new Promise((resolve) => s1.emit('poll:vote', { pollId: mpId, optionIndex: 1 }, resolve));
+    assert.equal(mv2.poll.options[0].count, 1);
+    assert.equal(mv2.poll.options[1].count, 1);
+    assert.equal(mv2.poll.totalVotes, 2);
+
+    // 10g. Watch Together
+    const watchEvP = waitForEvent(s2, 'watch:state', 4000, (e) => e.conversationId === dmId && e.watch?.videoId === 'dQw4w9WgXcQ');
+    const watchSet = await new Promise((resolve) =>
+      s1.emit('watch:set-video', { conversationId: dmId, url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }, resolve)
+    );
+    assert.equal(watchSet.ok, true);
+    await watchEvP;
+
+    const watchSyncP = waitForEvent(s2, 'watch:state', 4000, (e) => e.conversationId === dmId && e.watch?.isPlaying === false);
+    s1.emit('watch:sync', { conversationId: dmId, isPlaying: false, currentTime: 42 });
+    const watchSynced = await watchSyncP;
+    assert.equal(Math.floor(watchSynced.watch.currentTime), 42);
+
+    const watchStopP = waitForEvent(s2, 'watch:state', 4000, (e) => e.conversationId === dmId && e.watch === null);
+    s1.emit('watch:stop', { conversationId: dmId });
+    await watchStopP;
+
+    // 10h. Cờ Caro 15x15 (5-in-a-row win + reset)
+    const caroStart = await new Promise((resolve) => s1.emit('caro:start', { conversationId: dmId }, resolve));
+    assert.equal(caroStart.ok, true);
+    assert.equal(caroStart.game.status, 'waiting');
+
+    const caroJoin = await new Promise((resolve) => s2.emit('caro:join', { conversationId: dmId }, resolve));
+    assert.equal(caroJoin.ok, true);
+    assert.equal(caroJoin.game.status, 'playing');
+
+    // Out-of-turn move rejected
+    const badMove = await new Promise((resolve) => s2.emit('caro:move', { conversationId: dmId, row: 7, col: 7 }, resolve));
+    assert.equal(badMove.ok, false);
+
+    // X wins horizontally (row 7, cols 3..7)
+    for (let i = 0; i < 4; i += 1) {
+      assert.equal((await new Promise((res) => s1.emit('caro:move', { conversationId: dmId, row: 7, col: 3 + i }, res))).ok, true);
+      assert.equal((await new Promise((res) => s2.emit('caro:move', { conversationId: dmId, row: 8, col: 3 + i }, res))).ok, true);
+    }
+    const winMove = await new Promise((res) => s1.emit('caro:move', { conversationId: dmId, row: 7, col: 7 }, res));
+    assert.equal(winMove.ok, true);
+    assert.equal(winMove.finished, true);
+    assert.equal(winMove.game.winner, 'X');
+    assert.equal(winMove.game.scores.X, 1);
+
+    const resetCaro = await new Promise((res) => s1.emit('caro:reset', { conversationId: dmId }, res));
+    assert.equal(resetCaro.ok, true);
+    assert.equal(resetCaro.game.status, 'playing');
+    assert.equal(resetCaro.game.scores.O, 1); // X/O swapped!
+    s1.emit('caro:close', { conversationId: dmId });
+
+    // 10i. Whiteboard sync + clear
+    await new Promise((res) => s1.emit('draw:open', { conversationId: dmId }, res));
+    const drawEvP = waitForEvent(s2, 'draw:strokes', 4000, (e) => e.conversationId === dmId && e.strokes.length === 1);
+    s1.emit('draw:stroke', { conversationId: dmId, strokes: [{ x0: 0.1, y0: 0.1, x1: 0.4, y1: 0.4, color: '#0F766E', size: 4, eraser: false }] });
+    await drawEvP;
+
+    const actLate = await new Promise((res) => s2.emit('activity:get', { conversationId: dmId }, res));
+    assert.equal(actLate.board.active, true);
+    assert.equal(actLate.board.strokes.length, 1);
+
+    const clearedP = waitForEvent(s2, 'draw:cleared', 4000, (e) => e.conversationId === dmId);
+    s1.emit('draw:clear', { conversationId: dmId });
+    await clearedP;
+    s1.emit('draw:close', { conversationId: dmId });
+
+    // 11. Legacy DB auto-migration test (in a subprocess against an old schema DB)
+    const legacyDbPath = path.join(tmpDir, 'legacy.db');
+    const { DatabaseSync } = require('node:sqlite');
+    const legacyDb = new DatabaseSync(legacyDbPath);
+    legacyDb.exec(`
+      CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member', avatar_color TEXT NOT NULL, status_text TEXT NOT NULL DEFAULT '', is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+      CREATE TABLE conversations (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, name TEXT, created_by INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+      CREATE TABLE conversation_members (conversation_id INTEGER NOT NULL, user_id INTEGER NOT NULL, member_role TEXT NOT NULL DEFAULT 'member', last_read_message_id INTEGER NOT NULL DEFAULT 0, joined_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (conversation_id, user_id));
+      CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id INTEGER NOT NULL, sender_id INTEGER NOT NULL, content TEXT NOT NULL DEFAULT '', msg_type TEXT NOT NULL DEFAULT 'text' CHECK(msg_type IN ('text','image','file','system','call')), file_url TEXT, file_name TEXT, file_size INTEGER, reply_to_id INTEGER, is_deleted INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+      INSERT INTO users (username, display_name, password_hash, role, avatar_color) VALUES ('olduser', 'Old User', 'hash', 'admin', '#0F766E');
+      INSERT INTO conversations (type, name, created_by) VALUES ('group', 'Old Room', 1);
+      INSERT INTO conversation_members (conversation_id, user_id, member_role) VALUES (1, 1, 'owner');
+      INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (1, 1, 'Legacy hello', 'text');
+    `);
+    legacyDb.close();
+
+    await new Promise((resolve, reject) => {
+      const migChild = spawn(process.execPath, ['-e', `
+        const { db } = require('./src/db');
+        const old = db.prepare("SELECT content FROM messages WHERE id = 1").get();
+        if (!old || old.content !== 'Legacy hello') process.exit(2);
+        db.prepare("INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (1, 1, 'cafe', 'sticker')").run();
+        db.prepare("INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (1, 1, '', 'audio')").run();
+        db.prepare("UPDATE users SET avatar_url = '/uploads/a.png' WHERE id = 1").run();
+        db.prepare("UPDATE conversation_members SET nickname = 'Boss' WHERE conversation_id = 1 AND user_id = 1").run();
+        db.close();
+      `], { cwd: path.join(__dirname, '..'), env: { ...process.env, DB_PATH: legacyDbPath } });
+      migChild.once('exit', (code) => (code === 0 ? resolve() : reject(new Error(`Legacy migration failed with code ${code}`))));
+    });
+
+    // 12. HTTPS boot test
     await testHttpsBoot();
 
     console.log('ALL TESTS PASSED!');
