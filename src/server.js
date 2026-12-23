@@ -26,6 +26,7 @@ const {
   getUserConversations,
   createSystemMessage,
   purgeExpiredMessages,
+  getCustomStickers,
 } = require('./db');
 const { signToken, verifyToken, pickAvatarColor, requireAuth, requireAdmin } = require('./auth');
 const { CallManager } = require('./callManager');
@@ -1024,6 +1025,58 @@ app.get('/api/conversations/:id/messages', requireAuth, (req, res) => {
   res.json({ messages, hasMore });
 });
 
+function isSafeImageUploadUrl(val) {
+  if (typeof val !== 'string' || !val.startsWith('/uploads/') || val.includes('..')) return false;
+  const ext = path.extname(val).toLowerCase();
+  return SAFE_INLINE_IMAGE_EXTS.has(ext);
+}
+
+// Custom Stickers CRUD
+app.get('/api/stickers', requireAuth, (_req, res) => {
+  res.json({ stickers: getCustomStickers() });
+});
+
+app.post('/api/stickers', requireAuth, (req, res) => {
+  const label = String(req.body?.label || '').trim().slice(0, 30);
+  const imageUrl = String(req.body?.imageUrl || '').trim();
+
+  if (label.length < 1) {
+    return res.status(400).json({ error: 'Vui lòng nhập tên ngắn cho sticker.' });
+  }
+  if (!isSafeImageUploadUrl(imageUrl)) {
+    return res.status(400).json({ error: 'Đường dẫn ảnh sticker không hợp lệ.' });
+  }
+
+  const insertRes = db
+    .prepare('INSERT INTO custom_stickers (label, image_url, created_by) VALUES (?, ?, ?)')
+    .run(label, imageUrl, req.user.id);
+  const stickers = getCustomStickers();
+  const created = stickers.find((s) => s.id === Number(insertRes.lastInsertRowid)) || null;
+
+  if (io) {
+    io.emit('stickers:updated', { stickers });
+  }
+  res.status(201).json({ sticker: created, stickers });
+});
+
+app.delete('/api/stickers/:id', requireAuth, (req, res) => {
+  const stickerId = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM custom_stickers WHERE id = ?').get(stickerId);
+  if (!existing) {
+    return res.status(404).json({ error: 'Không tìm thấy sticker.' });
+  }
+  if (existing.created_by !== req.user.id && req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Chỉ người tạo hoặc Admin mới được xóa sticker này.' });
+  }
+
+  db.prepare('DELETE FROM custom_stickers WHERE id = ?').run(stickerId);
+  const stickers = getCustomStickers();
+  if (io) {
+    io.emit('stickers:updated', { stickers });
+  }
+  res.json({ ok: true, stickers });
+});
+
 // File upload
 app.post('/api/upload', requireAuth, (req, res) => {
   upload.single('file')(req, res, (err) => {
@@ -1645,6 +1698,54 @@ function attachSocketIO(server) {
     });
 
     // ----- Security: Screenshot / Save / Print Alert -----
+    let lastFloatMs = 0;
+    socket.on('sticker:float', (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !isConversationMember(convId, userId)) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const now = Date.now();
+        if (now - lastFloatMs < 250) {
+          return cb?.({ ok: true, throttled: true });
+        }
+        lastFloatMs = now;
+
+        const stickerId = typeof payload?.stickerId === 'string' && /^[a-zA-Z0-9_:-]{1,40}$/.test(payload.stickerId)
+          ? payload.stickerId
+          : '';
+        const imageUrl = isSafeImageUploadUrl(payload?.imageUrl) ? payload.imageUrl : '';
+        const label = String(payload?.label || '').trim().slice(0, 30);
+
+        if (!stickerId && !imageUrl) {
+          return cb?.({ ok: false, error: 'Sticker không hợp lệ.' });
+        }
+
+        const memberMeta = db
+          .prepare(
+            `SELECT cm.nickname, u.display_name
+             FROM conversation_members cm
+             JOIN users u ON u.id = cm.user_id
+             WHERE cm.conversation_id = ? AND cm.user_id = ?`
+          )
+          .get(convId, userId);
+        const senderName = memberMeta?.nickname || memberMeta?.display_name || socket.user.displayName;
+
+        io.to(`conv:${convId}`).emit('sticker:float', {
+          conversationId: convId,
+          stickerId,
+          imageUrl,
+          label,
+          senderId: userId,
+          senderName,
+        });
+        cb?.({ ok: true });
+      } catch (err) {
+        console.error('sticker:float error:', err);
+        cb?.({ ok: false, error: 'Không thể thả sticker.' });
+      }
+    });
+
     socket.on('security:capture-alert', (payload, cb) => {
       try {
         const convId = Number(payload?.conversationId);

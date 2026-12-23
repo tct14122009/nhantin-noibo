@@ -92,6 +92,14 @@ db.exec(`
     PRIMARY KEY (poll_id, option_index, user_id)
   );
 
+  CREATE TABLE IF NOT EXISTS custom_stickers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL,
+    image_url TEXT NOT NULL,
+    created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
   CREATE INDEX IF NOT EXISTS idx_messages_conv_id ON messages(conversation_id, id);
   CREATE INDEX IF NOT EXISTS idx_conv_members_user ON conversation_members(user_id);
   CREATE INDEX IF NOT EXISTS idx_polls_conv_id ON polls(conversation_id);
@@ -521,6 +529,27 @@ function purgeExpiredMessages() {
   return rows.map((r) => ({ id: r.id, conversationId: r.conversation_id }));
 }
 
+function getCustomStickers() {
+  const rows = db
+    .prepare(
+      `SELECT cs.id, cs.label, cs.image_url, cs.created_by, cs.created_at,
+              u.display_name AS creator_name
+       FROM custom_stickers cs
+       JOIN users u ON u.id = cs.created_by
+       ORDER BY cs.id DESC
+       LIMIT 100`
+    )
+    .all();
+  return rows.map((r) => ({
+    id: r.id,
+    label: r.label,
+    imageUrl: r.image_url,
+    createdBy: r.created_by,
+    creatorName: r.creator_name,
+    createdAt: r.created_at,
+  }));
+}
+
 module.exports = {
   db,
   DB_PATH,
@@ -537,4 +566,5 @@ module.exports = {
   getUserConversations,
   createSystemMessage,
   purgeExpiredMessages,
+  getCustomStickers,
 };

@@ -729,6 +729,71 @@ async function run() {
     const svgIconRes = await fetch(`${baseUrl}/icons/icon.svg`);
     assert.equal(svgIconRes.status, 200);
 
+    // 10o. Custom Stickers CRUD & Floating Sticker Toss
+    const badSticker = await apiJson(baseUrl, '/api/stickers', {
+      method: 'POST',
+      token: t2,
+      body: { label: 'Bad', imageUrl: 'https://evil.com/x.png' },
+    });
+    assert.equal(badSticker.status, 400);
+
+    const stickerUpdP = waitForEvent(s1, 'stickers:updated', 4000, (e) => e.stickers.some((x) => x.label === 'Meme Test'));
+    const createSticker = await apiJson(baseUrl, '/api/stickers', {
+      method: 'POST',
+      token: t2,
+      body: { label: 'Meme Test', imageUrl: imgData.url },
+    });
+    assert.equal(createSticker.status, 201);
+    const createdStickerId = createSticker.data.sticker.id;
+    await stickerUpdP;
+
+    const listStickers = await apiJson(baseUrl, '/api/stickers', { token: t1 });
+    assert.equal(listStickers.status, 200);
+    assert.ok(listStickers.data.stickers.some((x) => x.id === createdStickerId));
+
+    // Send custom sticker message
+    const csMsgAck = await new Promise((res) =>
+      s2.emit('message:send', {
+        conversationId: dmId,
+        msgType: 'sticker',
+        content: `custom:${createdStickerId}`,
+        fileUrl: imgData.url,
+        fileName: 'Meme Test',
+      }, res)
+    );
+    assert.equal(csMsgAck.ok, true);
+    assert.equal(csMsgAck.message.fileUrl, imgData.url);
+
+    // Floating sticker toss
+    const floatP = waitForEvent(s2, 'sticker:float', 4000, (f) => f.conversationId === dmId && f.stickerId === 'quay_len');
+    const floatAck = await new Promise((res) =>
+      s1.emit('sticker:float', { conversationId: dmId, stickerId: 'quay_len', label: 'Quẩy lên!' }, res)
+    );
+    assert.equal(floatAck.ok, true);
+    const floatEv = await floatP;
+    assert.equal(floatEv.senderId, r1.data.user.id);
+
+    // Non-member rejected on sticker:float
+    const badFloatAck = await new Promise((res) =>
+      s3.emit('sticker:float', { conversationId: dmId, stickerId: 'ok' }, res)
+    );
+    assert.equal(badFloatAck.ok, false);
+
+    // Non-owner member (charlie) rejected deleting Bob's sticker
+    const badDelSticker = await apiJson(baseUrl, `/api/stickers/${createdStickerId}`, {
+      method: 'DELETE',
+      token: t3,
+    });
+    assert.equal(badDelSticker.status, 403);
+
+    // Owner (bob) deletes sticker
+    const delSticker = await apiJson(baseUrl, `/api/stickers/${createdStickerId}`, {
+      method: 'DELETE',
+      token: t2,
+    });
+    assert.equal(delSticker.status, 200);
+    assert.ok(!delSticker.data.stickers.some((x) => x.id === createdStickerId));
+
     // 11. Legacy DB auto-migration test (in a subprocess against an old schema DB)
     const legacyDbPath = path.join(tmpDir, 'legacy.db');
     const { DatabaseSync } = require('node:sqlite');

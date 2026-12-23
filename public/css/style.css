@@ -3096,3 +3096,277 @@ a:focus-visible {
   text-align: center;
   padding: 12px 6px;
 }
+
+/* ========== Upgraded Stickers & Floating Toss ========== */
+.sticker-wrap {
+  position: relative;
+}
+.sticker-popover {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: -90px;
+  width: min(372px, calc(100vw - 24px));
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg);
+  padding: 10px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sticker-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.sticker-pack-tabs {
+  display: flex;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  background: var(--surface-alt);
+  padding: 3px;
+  border-radius: 9px;
+}
+.sticker-pack-tab {
+  border: none;
+  background: transparent;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.sticker-pack-tab.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+.sticker-float-toggle {
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+.sticker-float-toggle.active {
+  background: var(--amber-tint);
+  border-color: var(--amber);
+  color: #B45309;
+}
+[data-theme="dark"] .sticker-float-toggle.active {
+  color: #FCD34D;
+}
+
+.sticker-pack-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 7px;
+  max-height: 270px;
+  overflow-y: auto;
+  padding: 2px;
+}
+.sticker-tile-btn {
+  position: relative;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: 12px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 82px;
+  transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+.sticker-tile-btn:hover {
+  transform: translateY(-2px) scale(1.04);
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+.sticker-tile-btn img {
+  width: 66px;
+  height: 66px;
+  object-fit: contain;
+  border-radius: 8px;
+  display: block;
+}
+.sticker-tile-label {
+  font-size: 10px;
+  color: var(--text-muted);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sticker-create-btn {
+  grid-column: 1 / -1;
+  min-height: 40px;
+  border: 1.5px dashed var(--accent);
+  background: var(--accent-tint);
+  color: var(--accent-hover);
+  border-radius: 10px;
+  font-weight: 700;
+  font-size: 12.5px;
+  padding: 8px 12px;
+}
+[data-theme="dark"] .sticker-create-btn {
+  color: var(--accent);
+}
+.custom-sticker-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(220, 76, 62, 0.92);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Sticker animations in chat */
+.msg-sticker-img {
+  border-radius: 14px;
+  animation: stickerPopIn 0.34s cubic-bezier(0.22, 1.28, 0.36, 1) both;
+}
+.msg-sticker-img.is-custom {
+  object-fit: cover;
+  border: 2px solid var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+.msg-sticker-img:hover {
+  animation: stickerWiggle 0.45s ease-in-out;
+}
+@keyframes stickerPopIn {
+  0% { transform: scale(0.55) rotate(-6deg); opacity: 0; }
+  70% { transform: scale(1.06) rotate(2deg); opacity: 1; }
+  100% { transform: scale(1) rotate(0deg); opacity: 1; }
+}
+@keyframes stickerWiggle {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  25% { transform: rotate(-6deg) scale(1.05); }
+  75% { transform: rotate(6deg) scale(1.05); }
+}
+
+/* Call overlay floating sticker bar */
+.call-sticker-wrap {
+  position: relative;
+}
+.call-sticker-bar {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  background: rgba(28, 25, 23, 0.94);
+  border: 1px solid #44403C;
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg);
+  z-index: 90;
+}
+.call-sticker-bar button {
+  width: 52px;
+  height: 52px;
+  border: none;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.12s ease;
+}
+.call-sticker-bar button:hover {
+  transform: scale(1.16);
+  background: rgba(255, 255, 255, 0.18);
+}
+.call-sticker-bar img {
+  width: 44px;
+  height: 44px;
+}
+
+/* Full-screen Floating Sticker Toss Layer */
+.floating-sticker-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 95;
+}
+.floating-sticker-sprite {
+  position: fixed;
+  bottom: -110px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  animation: floatUpSticker 2.4s cubic-bezier(0.22, 0.72, 0.36, 1) forwards;
+}
+.floating-sticker-sprite img {
+  width: 82px;
+  height: 82px;
+  object-fit: contain;
+  border-radius: 14px;
+  filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.2));
+}
+.floating-sticker-sender {
+  background: rgba(28, 25, 23, 0.78);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+@keyframes floatUpSticker {
+  0% {
+    transform: translateY(0) translateX(0) scale(0.7) rotate(-8deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+    transform: translateY(-16vh) translateX(var(--drift-a, 14px)) scale(1.05) rotate(6deg);
+  }
+  55% {
+    opacity: 1;
+    transform: translateY(-56vh) translateX(var(--drift-b, -18px)) scale(1) rotate(-5deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-102vh) translateX(var(--drift-a, 16px)) scale(0.85) rotate(8deg);
+  }
+}
+
+@media (max-width: 768px) {
+  .sticker-popover {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    bottom: 70px;
+    width: auto;
+    max-width: 400px;
+    margin: 0 auto;
+  }
+  .call-sticker-bar {
+    max-width: calc(100vw - 20px);
+    overflow-x: auto;
+  }
+}

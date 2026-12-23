@@ -44,6 +44,9 @@
     draftRoomWallpaper: '',
     drawerMediaTab: 'images',
     drawerMediaData: null,
+    customStickers: [],
+    stickerPackId: 'friends',
+    stickerFloatMode: false,
     notifEnabled: localStorage.getItem('tuhop_notif') !== 'off',
     onlineUserIds: new Set(),
     typingByConv: new Map(), // convId -> Map<userId, displayName>
@@ -381,7 +384,7 @@
     $('auth-view').classList.add('hidden');
     $('app-view').classList.remove('hidden');
     renderMeHeader();
-    await Promise.all([loadUsers(), loadConversations()]);
+    await Promise.all([loadUsers(), loadConversations(), loadCustomStickers()]);
     connectSocket();
 
     if (!state.activeConvId && state.conversations.length > 0) {
@@ -424,6 +427,18 @@
     }
     renderConversations();
     updateDocumentTitle();
+  }
+
+  async function loadCustomStickers() {
+    try {
+      const data = await api('/api/stickers');
+      state.customStickers = data.stickers || [];
+      if (!$('sticker-popover').classList.contains('hidden') && state.stickerPackId === 'custom') {
+        renderStickerDrawer();
+      }
+    } catch {
+      // ignore
+    }
   }
 
   function updateOnlineSummary() {
@@ -715,6 +730,21 @@
     socket.on('security:alert', ({ text }) => {
       if (text) showToast(text, true);
     });
+
+    // Stickers real-time events
+    socket.on('stickers:updated', ({ stickers }) => {
+      state.customStickers = stickers || [];
+      if (!$('sticker-popover').classList.contains('hidden') && state.stickerPackId === 'custom') {
+        renderStickerDrawer();
+      }
+    });
+    socket.on('sticker:float', (payload) => {
+      const inThisRoom = payload.conversationId === state.activeConvId;
+      const inThisCall = callManager?.isInCall(payload.conversationId);
+      if (inThisRoom || inThisCall) {
+        spawnFloatingSticker(payload);
+      }
+    });
   }
 
   function upsertConversation(conv) {
@@ -830,6 +860,7 @@
     if (msg.msgType === 'image') return `${prefix}[Hình ảnh]`;
     if (msg.msgType === 'audio') return `${prefix}[Tin nhắn thoại]`;
     if (msg.msgType === 'sticker') {
+      if (msg.fileName) return `${prefix}[Sticker] ${msg.fileName}`;
       const st = window.getStickerById?.(msg.content);
       return `${prefix}[Sticker] ${st ? st.label : ''}`;
     }
@@ -1376,7 +1407,7 @@
         audio.src = msg.fileUrl;
         bubble.appendChild(audio);
       } else if (msg.msgType === 'sticker') {
-        const stickerEl = window.createStickerElement?.(msg.content, 128);
+        const stickerEl = window.createStickerElement?.(msg.content, 128, msg.fileUrl || '', msg.fileName || '');
         if (stickerEl) bubble.appendChild(stickerEl);
         else bubble.textContent = msg.content;
       } else if (msg.msgType === 'poll') {
@@ -1655,14 +1686,20 @@
     });
   }
 
-  function sendSticker(stickerId) {
+  function sendSticker(stickerId, customUrl = '', customLabel = '') {
     if (!state.activeConvId || !state.socket) return;
+    if (state.stickerFloatMode) {
+      tossFloatingSticker(stickerId, customUrl, customLabel);
+      return;
+    }
     state.socket.emit(
       'message:send',
       {
         conversationId: state.activeConvId,
         msgType: 'sticker',
-        content: stickerId,
+        content: stickerId || 'custom',
+        fileUrl: customUrl || null,
+        fileName: customLabel || null,
         replyToId: state.replyTo?.id || null,
         ttlSeconds: state.messageTtlSeconds || 0,
       },
@@ -1671,7 +1708,154 @@
       }
     );
     hideReplyPreview();
-    $('emoji-popover').classList.add('hidden');
+    $('sticker-popover').classList.add('hidden');
+  }
+
+  function tossFloatingSticker(stickerId, customUrl = '', customLabel = '') {
+    const convId = callManager?.activeConvId || state.activeConvId;
+    if (!convId || !state.socket) return;
+    state.socket.emit('sticker:float', {
+      conversationId: convId,
+      stickerId: customUrl ? '' : stickerId,
+      imageUrl: customUrl || '',
+      label: customLabel || '',
+    });
+  }
+
+  function spawnFloatingSticker({ stickerId, imageUrl, label, senderName }) {
+    const layer = $('floating-sticker-layer');
+    if (!layer) return;
+    const count = 4;
+    for (let i = 0; i < count; i += 1) {
+      setTimeout(() => {
+        const sprite = document.createElement('div');
+        sprite.className = 'floating-sticker-sprite';
+        const leftPct = 10 + Math.random() * 78;
+        sprite.style.left = `${leftPct}vw`;
+        sprite.style.setProperty('--drift-a', `${Math.round((Math.random() - 0.5) * 44)}px`);
+        sprite.style.setProperty('--drift-b', `${Math.round((Math.random() - 0.5) * 56)}px`);
+
+        const el = window.createStickerElement?.(stickerId, 82, imageUrl || '', label || '');
+        if (el) sprite.appendChild(el);
+        if (i === 0 && senderName) {
+          const tag = document.createElement('span');
+          tag.className = 'floating-sticker-sender';
+          tag.textContent = senderName;
+          sprite.appendChild(tag);
+        }
+        layer.appendChild(sprite);
+        setTimeout(() => sprite.remove(), 2500);
+      }, i * 110);
+    }
+  }
+
+  function renderStickerDrawer() {
+    const tabsEl = $('sticker-pack-tabs');
+    const gridEl = $('sticker-pack-grid');
+    if (!tabsEl || !gridEl) return;
+
+    const packs = [...(window.TUHOP_STICKER_PACKS || []), { id: 'custom', label: 'Tự tạo' }];
+    tabsEl.innerHTML = '';
+    for (const p of packs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `sticker-pack-tab${state.stickerPackId === p.id ? ' active' : ''}`;
+      btn.textContent = p.label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.stickerPackId = p.id;
+        renderStickerDrawer();
+      });
+      tabsEl.appendChild(btn);
+    }
+
+    $('sticker-float-mode').classList.toggle('active', state.stickerFloatMode);
+
+    gridEl.innerHTML = '';
+    if (state.stickerPackId === 'custom') {
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'sticker-create-btn';
+      addBtn.textContent = '+ Tạo sticker mới từ ảnh';
+      addBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        $('custom-sticker-input').click();
+      });
+      gridEl.appendChild(addBtn);
+
+      if (state.customStickers.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'media-empty';
+        empty.style.gridColumn = '1 / -1';
+        empty.textContent = 'Chưa có sticker tự tạo nào. Tải ảnh meme của hội bạn lên nhé!';
+        gridEl.appendChild(empty);
+        return;
+      }
+
+      for (const cs of state.customStickers) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sticker-tile-btn';
+        btn.title = cs.label;
+        const img = document.createElement('img');
+        img.src = cs.imageUrl;
+        img.alt = cs.label;
+        const lbl = document.createElement('span');
+        lbl.className = 'sticker-tile-label';
+        lbl.textContent = cs.label;
+        btn.appendChild(img);
+        btn.appendChild(lbl);
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          sendSticker(`custom:${cs.id}`, cs.imageUrl, cs.label);
+        });
+
+        if (cs.createdBy === state.user?.id || state.user?.role === 'admin') {
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.className = 'custom-sticker-del';
+          del.title = 'Xóa sticker';
+          del.textContent = '×';
+          del.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            try {
+              await api(`/api/stickers/${cs.id}`, { method: 'DELETE' });
+              showToast('Đã xóa sticker.');
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          });
+          btn.appendChild(del);
+        }
+        gridEl.appendChild(btn);
+      }
+      return;
+    }
+
+    const activePack =
+      (window.TUHOP_STICKER_PACKS || []).find((p) => p.id === state.stickerPackId) ||
+      (window.TUHOP_STICKER_PACKS || [])[0];
+    if (!activePack) return;
+
+    for (const s of activePack.stickers) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sticker-tile-btn';
+      btn.title = s.label;
+      const img = document.createElement('img');
+      img.src = s.src;
+      img.alt = s.label;
+      const lbl = document.createElement('span');
+      lbl.className = 'sticker-tile-label';
+      lbl.textContent = s.label;
+      btn.appendChild(img);
+      btn.appendChild(lbl);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        sendSticker(s.id, '', s.label);
+      });
+      gridEl.appendChild(btn);
+    }
   }
 
   async function uploadAndSendFile(file, caption = '') {
@@ -2970,7 +3154,7 @@
       if (file) uploadAndSendFile(file);
     });
 
-    // Emoji & Sticker popover
+    // Emoji & Sticker popovers
     const emojiGrid = $('emoji-grid');
     for (const emoji of EMOJI_LIST) {
       const b = document.createElement('button');
@@ -2983,41 +3167,89 @@
       });
       emojiGrid.appendChild(b);
     }
-    const stickerGrid = $('sticker-grid');
-    for (const s of window.TUHOP_STICKERS || []) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'sticker-pick-btn';
-      b.title = s.label;
-      const img = document.createElement('img');
-      img.src = s.src;
-      img.alt = s.label;
-      b.appendChild(img);
-      b.addEventListener('click', (e) => {
-        e.stopPropagation();
-        sendSticker(s.id);
-      });
-      stickerGrid.appendChild(b);
-    }
-
-    document.querySelectorAll('.pop-tab').forEach((tab) => {
-      tab.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const target = tab.dataset.popTab;
-        document.querySelectorAll('.pop-tab').forEach((t) => t.classList.toggle('active', t === tab));
-        emojiGrid.classList.toggle('hidden', target !== 'emoji');
-        stickerGrid.classList.toggle('hidden', target !== 'sticker');
-      });
-    });
 
     $('emoji-btn').addEventListener('click', (e) => {
       e.stopPropagation();
       $('emoji-popover').classList.toggle('hidden');
+      $('sticker-popover').classList.add('hidden');
+      $('ttl-popover').classList.add('hidden');
+    });
+
+    $('sticker-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const pop = $('sticker-popover');
+      const willOpen = pop.classList.contains('hidden');
+      pop.classList.toggle('hidden');
+      $('emoji-popover').classList.add('hidden');
+      $('ttl-popover').classList.add('hidden');
+      if (willOpen) renderStickerDrawer();
+    });
+
+    $('sticker-float-mode').addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.stickerFloatMode = !state.stickerFloatMode;
+      e.currentTarget.classList.toggle('active', state.stickerFloatMode);
+      showToast(
+        state.stickerFloatMode
+          ? '🎉 Đang bật Thả bay — bấm sticker để thả bay khắp màn hình!'
+          : 'Đã chuyển về gửi sticker vào khung chat.'
+      );
+    });
+
+    $('custom-sticker-input').addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      const label = prompt('Đặt tên ngắn cho sticker (vd: Quá đã, Cứu tôi):', 'Meme mới');
+      if (!label || !label.trim()) return;
+      const form = new FormData();
+      form.append('file', file);
+      try {
+        const uploaded = await api('/api/upload', { method: 'POST', body: form });
+        if (uploaded.msgType !== 'image') {
+          showToast('Vui lòng chọn tệp ảnh (PNG, JPG, GIF, WebP).', true);
+          return;
+        }
+        await api('/api/stickers', {
+          method: 'POST',
+          body: { label: label.trim().slice(0, 30), imageUrl: uploaded.url },
+        });
+        showToast('Đã thêm sticker tự tạo cho cả nhóm!');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Call overlay sticker bar
+    const callStickerBar = $('call-sticker-bar');
+    const favoriteCallIds = ['ok', 'cuoi_xiu', 'chot_keo', 'yeu_thuong', 'quay_len', 'hao_han', 'ua_gi_zo', 'cafe'];
+    for (const sid of favoriteCallIds) {
+      const st = window.getStickerById?.(sid);
+      if (!st) continue;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.title = st.label;
+      const img = document.createElement('img');
+      img.src = st.src;
+      img.alt = st.label;
+      b.appendChild(img);
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        tossFloatingSticker(st.id, '', st.label);
+        callStickerBar.classList.add('hidden');
+      });
+      callStickerBar.appendChild(b);
+    }
+    $('call-sticker-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      callStickerBar.classList.toggle('hidden');
     });
 
     // Close popovers on outside click
     document.addEventListener('click', () => {
       $('emoji-popover').classList.add('hidden');
+      $('sticker-popover').classList.add('hidden');
+      $('call-sticker-bar').classList.add('hidden');
       $('ttl-popover').classList.add('hidden');
       $('activity-menu').classList.add('hidden');
       document.querySelectorAll('.quick-react-bar').forEach((el) => el.remove());

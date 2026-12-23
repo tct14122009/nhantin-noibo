@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/css/style.css?v=5" />
+  <link rel="stylesheet" href="/css/style.css?v=6" />
 </head>
 <body>
   <!-- ========== AUTH VIEW ========== -->
@@ -358,7 +358,7 @@
             </div>
 
             <div class="emoji-wrap">
-              <button type="button" id="emoji-btn" class="icon-btn" title="Emoji & Sticker" aria-label="Emoji và Sticker">
+              <button type="button" id="emoji-btn" class="icon-btn" title="Chèn emoji" aria-label="Chèn emoji">
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
                   <circle cx="12" cy="12" r="9"/>
                   <path d="M8.5 14.5s1.3 2 3.5 2 3.5-2 3.5-2"/>
@@ -367,12 +367,26 @@
                 </svg>
               </button>
               <div id="emoji-popover" class="emoji-popover hidden">
-                <div class="popover-tabs">
-                  <button type="button" class="pop-tab active" data-pop-tab="emoji">Emoji</button>
-                  <button type="button" class="pop-tab" data-pop-tab="sticker">Sticker</button>
-                </div>
                 <div id="emoji-grid" class="emoji-grid"></div>
-                <div id="sticker-grid" class="sticker-grid hidden"></div>
+              </div>
+            </div>
+
+            <div class="sticker-wrap">
+              <button type="button" id="sticker-btn" class="icon-btn" title="Thả Sticker" aria-label="Thả Sticker">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7l9-9V8.5A5.5 5.5 0 0 0 15.5 3z"/>
+                  <path d="M12 21v-5a4 4 0 0 1 4-4h5"/>
+                </svg>
+              </button>
+              <div id="sticker-popover" class="sticker-popover hidden">
+                <div class="sticker-pop-head">
+                  <div id="sticker-pack-tabs" class="sticker-pack-tabs"></div>
+                  <button type="button" id="sticker-float-mode" class="sticker-float-toggle" title="Bật để thả sticker bay lên màn hình mà không lưu thành tin nhắn">
+                    🎉 Thả bay
+                  </button>
+                </div>
+                <input type="file" id="custom-sticker-input" accept="image/*" class="hidden" />
+                <div id="sticker-pack-grid" class="sticker-pack-grid"></div>
               </div>
             </div>
 
@@ -674,6 +688,17 @@
         <span>Chia sẻ</span>
       </button>
 
+      <div class="call-sticker-wrap">
+        <button type="button" id="call-sticker-btn" class="call-ctrl-btn" title="Thả sticker bay" aria-label="Thả sticker bay">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7l9-9V8.5A5.5 5.5 0 0 0 15.5 3z"/>
+            <path d="M12 21v-5a4 4 0 0 1 4-4h5"/>
+          </svg>
+          <span>Sticker</span>
+        </button>
+        <div id="call-sticker-bar" class="call-sticker-bar hidden"></div>
+      </div>
+
       <button type="button" id="call-hangup-btn" class="call-ctrl-btn call-ctrl-hangup" title="Kết thúc cuộc gọi" aria-label="Kết thúc cuộc gọi">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2">
           <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"/>
@@ -752,13 +777,16 @@
     </div>
   </div>
 
+  <!-- Floating Sticker Layer -->
+  <div id="floating-sticker-layer" class="floating-sticker-layer" aria-hidden="true"></div>
+
   <!-- Toast container -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/js/stickers.js?v=5"></script>
-  <script src="/js/call.js?v=5"></script>
-  <script src="/js/activities.js?v=5"></script>
-  <script src="/js/app.js?v=5"></script>
+  <script src="/js/stickers.js?v=6"></script>
+  <script src="/js/call.js?v=6"></script>
+  <script src="/js/activities.js?v=6"></script>
+  <script src="/js/app.js?v=6"></script>
 </body>
 </html>
