@@ -887,6 +887,11 @@ a:focus-visible {
 [data-theme="dark"] .system-pill.is-call {
   color: var(--accent);
 }
+.system-pill.is-alert {
+  background: var(--danger-tint);
+  color: var(--danger);
+  font-weight: 600;
+}
 
 .msg-row {
   display: flex;

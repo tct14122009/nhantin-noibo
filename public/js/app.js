@@ -51,6 +51,19 @@
   let mentionIndex = 0;
   let mentionRange = null;
 
+  // Screenshot/Save/Print alert cooldown
+  let lastCaptureAlertMs = 0;
+  function reportCaptureAttempt(action) {
+    if (!state.activeConvId || !state.socket || !state.user) return;
+    const now = Date.now();
+    if (now - lastCaptureAlertMs < 4000) return;
+    lastCaptureAlertMs = now;
+    state.socket.emit('security:capture-alert', {
+      conversationId: state.activeConvId,
+      action,
+    });
+  }
+
   // ---------- Helpers ----------
   function $(id) {
     return document.getElementById(id);
@@ -559,6 +572,11 @@
     socket.on('draw:state', (payload) => activityManager?.handleDrawState(payload));
     socket.on('draw:strokes', (payload) => activityManager?.handleDrawStrokes(payload));
     socket.on('draw:cleared', (payload) => activityManager?.handleDrawCleared(payload));
+
+    // Security alert toast
+    socket.on('security:alert', ({ text }) => {
+      if (text) showToast(text, true);
+    });
   }
 
   function upsertConversation(conv) {
@@ -1029,7 +1047,8 @@
   function buildMessageNode(msg, prevMsg) {
     if (msg.msgType === 'system' || msg.msgType === 'call') {
       const pill = document.createElement('div');
-      pill.className = `system-pill${msg.msgType === 'call' ? ' is-call' : ''}`;
+      const isAlert = msg.msgType === 'system' && /^(📸|🖨️|💾)/.test(msg.content || '');
+      pill.className = `system-pill${msg.msgType === 'call' ? ' is-call' : ''}${isAlert ? ' is-alert' : ''}`;
       pill.textContent = msg.msgType === 'call' ? `📞 ${msg.content} · ${formatTime(msg.createdAt)}` : msg.content;
       return pill;
     }
@@ -2536,6 +2555,31 @@
     });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') closeAllModals();
+    });
+
+    // Screenshot / Save / Print shortcut detection
+    window.addEventListener('keyup', (e) => {
+      if (e.key === 'PrintScreen') {
+        reportCaptureAttempt('screenshot');
+      }
+    });
+    window.addEventListener('keydown', (e) => {
+      const key = String(e.key || '');
+      const lower = key.toLowerCase();
+      if (key === 'PrintScreen') {
+        reportCaptureAttempt('screenshot');
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && ['3', '4', '5'].includes(key)) {
+        reportCaptureAttempt('screenshot');
+      } else if (e.metaKey && e.shiftKey && lower === 's') {
+        reportCaptureAttempt('snip');
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && lower === 'p') {
+        reportCaptureAttempt('print');
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && lower === 's') {
+        reportCaptureAttempt('save');
+      }
+    });
+    window.addEventListener('beforeprint', () => {
+      reportCaptureAttempt('print');
     });
 
     // Poll form

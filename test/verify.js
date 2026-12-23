@@ -569,6 +569,32 @@ async function run() {
     await clearedP;
     s1.emit('draw:close', { conversationId: dmId });
 
+    // 10j. Screenshot / Capture alert detection, throttling, and membership check
+    const secAlertP = waitForEvent(s2, 'security:alert', 4000, (e) => e.conversationId === dmId && e.action === 'screenshot');
+    const secMsgP = waitForEvent(s2, 'message:new', 4000, (m) => m.conversationId === dmId && m.content.startsWith('📸'));
+    const capAck1 = await new Promise((res) =>
+      s1.emit('security:capture-alert', { conversationId: dmId, action: 'screenshot' }, res)
+    );
+    assert.equal(capAck1.ok, true);
+    assert.equal(capAck1.throttled, false);
+    const secAlert = await secAlertP;
+    const secMsg = await secMsgP;
+    assert.ok(secAlert.text.includes('Alice'));
+    assert.ok(secMsg.content.includes('chụp màn hình'));
+
+    // Immediate duplicate should be throttled
+    const capAck2 = await new Promise((res) =>
+      s1.emit('security:capture-alert', { conversationId: dmId, action: 'screenshot' }, res)
+    );
+    assert.equal(capAck2.ok, true);
+    assert.equal(capAck2.throttled, true);
+
+    // Non-member (charlie) rejected on Alice-Bob DM
+    const badCapAck = await new Promise((res) =>
+      s3.emit('security:capture-alert', { conversationId: dmId, action: 'print' }, res)
+    );
+    assert.equal(badCapAck.ok, false);
+
     // 11. Legacy DB auto-migration test (in a subprocess against an old schema DB)
     const legacyDbPath = path.join(tmpDir, 'legacy.db');
     const { DatabaseSync } = require('node:sqlite');

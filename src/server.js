@@ -153,6 +153,8 @@ function fixUtf8Filename(name) {
 
 // ---------- In-memory State ----------
 const onlineUsers = new Map(); // userId -> Set<socketId>
+const captureAlertCooldowns = new Map(); // "userId:convId" -> timestampMs
+const CAPTURE_COOLDOWN_MS = Number(process.env.CAPTURE_COOLDOWN_MS || 5000);
 const callManager = new CallManager();
 const activityManager = new ActivityManager();
 let io = null;
@@ -1445,6 +1447,61 @@ function attachSocketIO(server) {
       activityManager.closeBoard(convId);
       io.to(`conv:${convId}`).emit('draw:state', { conversationId: convId, active: false });
       emitConversationUpdate(convId, 'conversation:updated');
+    });
+
+    // ----- Security: Screenshot / Save / Print Alert -----
+    socket.on('security:capture-alert', (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !isConversationMember(convId, userId)) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+
+        const key = `${userId}:${convId}`;
+        const now = Date.now();
+        const prev = captureAlertCooldowns.get(key) || 0;
+        if (now - prev < CAPTURE_COOLDOWN_MS) {
+          return cb?.({ ok: true, throttled: true });
+        }
+        captureAlertCooldowns.set(key, now);
+
+        const memberMeta = db
+          .prepare(
+            `SELECT cm.nickname, u.display_name
+             FROM conversation_members cm
+             JOIN users u ON u.id = cm.user_id
+             WHERE cm.conversation_id = ? AND cm.user_id = ?`
+          )
+          .get(convId, userId);
+        const name = memberMeta?.nickname || memberMeta?.display_name || socket.user.displayName;
+
+        const action = ['screenshot', 'snip', 'print', 'save'].includes(payload?.action)
+          ? payload.action
+          : 'screenshot';
+        const textMap = {
+          screenshot: `📸 ${name} vừa nhấn phím chụp màn hình`,
+          snip: `📸 ${name} vừa dùng phím tắt cắt màn hình`,
+          print: `🖨️ ${name} vừa mở thao tác in trang`,
+          save: `💾 ${name} vừa nhấn phím lưu trang`,
+        };
+        const text = textMap[action];
+
+        const sysMsg = createSystemMessage(convId, userId, text, 'system');
+        io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        emitConversationUpdate(convId, 'conversation:updated');
+        socket.to(`conv:${convId}`).emit('security:alert', {
+          conversationId: convId,
+          userId,
+          displayName: name,
+          action,
+          text,
+        });
+
+        cb?.({ ok: true, throttled: false, message: sysMsg });
+      } catch (err) {
+        console.error('security:capture-alert error:', err);
+        cb?.({ ok: false, error: 'Không thể gửi cảnh báo.' });
+      }
     });
 
     socket.on('typing:start', (payload) => {
