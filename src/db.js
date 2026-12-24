@@ -191,6 +191,13 @@ async function initPostgres() {
     ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS role_id INTEGER REFERENCES group_roles(id) ON DELETE SET NULL;
     ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS cleared_before_message_id INTEGER NOT NULL DEFAULT 0;
   `);
+
+  // Remove previously soft-deleted recalled messages so they leave no trace
+  await pgPool.query(`
+    UPDATE messages SET reply_to_id = NULL
+    WHERE reply_to_id IN (SELECT id FROM messages WHERE is_deleted = 1 AND is_expired = 0);
+    DELETE FROM messages WHERE is_deleted = 1 AND is_expired = 0;
+  `);
 }
 
 function getSqliteTableColumns(tableName) {
@@ -341,6 +348,13 @@ function runSqliteMigrations() {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       PRIMARY KEY (user_id, target_user_id)
     );
+  `);
+
+  // Remove previously soft-deleted recalled messages so they leave no trace
+  sqliteDb.exec(`
+    UPDATE messages SET reply_to_id = NULL
+    WHERE reply_to_id IN (SELECT id FROM messages WHERE is_deleted = 1 AND is_expired = 0);
+    DELETE FROM messages WHERE is_deleted = 1 AND is_expired = 0;
   `);
 }
 
@@ -882,7 +896,7 @@ async function getConversationDetail(conversationId, viewerUserId) {
 
   const clearedBeforeId = viewerMembership ? viewerMembership.clearedBeforeMessageId : 0;
   const lastMsgRow = await queryGet(
-    'SELECT * FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id DESC LIMIT 1',
+    'SELECT * FROM messages WHERE conversation_id = ? AND id > ? AND (is_deleted = 0 OR is_expired = 1) ORDER BY id DESC LIMIT 1',
     [convId, clearedBeforeId]
   );
 
@@ -890,7 +904,7 @@ async function getConversationDetail(conversationId, viewerUserId) {
   const unreadFloorId = Math.max(lastReadId, clearedBeforeId);
   const unreadRow = await queryGet(
     `SELECT COUNT(*) AS cnt FROM messages
-     WHERE conversation_id = ? AND id > ? AND sender_id != ? AND msg_type != 'system'`,
+     WHERE conversation_id = ? AND id > ? AND sender_id != ? AND msg_type != 'system' AND (is_deleted = 0 OR is_expired = 1)`,
     [convId, unreadFloorId, viewerId]
   );
 

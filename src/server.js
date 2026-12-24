@@ -1704,14 +1704,14 @@ app.get('/api/conversations/:id/messages', requireAuth, async (req, res) => {
     } else if (before > 0) {
       rows = await queryAll(
         `SELECT * FROM messages
-         WHERE conversation_id = ? AND id > ? AND id < ?
+         WHERE conversation_id = ? AND id > ? AND id < ? AND (is_deleted = 0 OR is_expired = 1)
          ORDER BY id DESC LIMIT ?`,
         [convId, clearedBeforeId, before, limit]
       );
     } else {
       rows = await queryAll(
         `SELECT * FROM messages
-         WHERE conversation_id = ? AND id > ?
+         WHERE conversation_id = ? AND id > ? AND (is_deleted = 0 OR is_expired = 1)
          ORDER BY id DESC LIMIT ?`,
         [convId, clearedBeforeId, limit]
       );
@@ -2061,11 +2061,14 @@ function attachSocketIO(server) {
           return cb?.({ ok: false, error: 'Bạn chỉ có thể thu hồi tin nhắn của chính mình.' });
         }
 
-        await queryRun(
-          "UPDATE messages SET is_deleted = 1, is_pinned = 0, pinned_at = NULL, content = '', file_url = NULL, file_name = NULL, file_size = NULL WHERE id = ?",
-          [messageId]
-        );
+        const oldFileUrl = msg.file_url;
+        await queryRun('UPDATE messages SET reply_to_id = NULL WHERE reply_to_id = ?', [messageId]);
         await queryRun('DELETE FROM message_reactions WHERE message_id = ?', [messageId]);
+        await queryRun('DELETE FROM polls WHERE message_id = ?', [messageId]);
+        await queryRun('DELETE FROM messages WHERE id = ?', [messageId]);
+        if (oldFileUrl) {
+          await cleanupOrphanStoredFile(oldFileUrl);
+        }
 
         io.to(`conv:${convId}`).emit('message:deleted', {
           messageId,

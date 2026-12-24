@@ -336,13 +336,58 @@ async function run() {
     const bobDmBefore = bobConvsBefore.data.conversations.find((c) => c.id === dmId);
     assert.ok(bobDmBefore.unreadCount >= 0);
 
-    // Delete message
+    // Delete message (recalled messages must leave zero trace)
     const delPromise = waitForEvent(s2, 'message:deleted', 4000, (d) => d.messageId === recvMsg.id);
     const delAck = await new Promise((resolve) =>
       s1.emit('message:delete', { messageId: recvMsg.id }, resolve)
     );
     assert.equal(delAck.ok, true);
     await delPromise;
+
+    const afterDelMsgs = await apiJson(baseUrl, `/api/conversations/${dmId}/messages`, { token: t2 });
+    assert.ok(!afterDelMsgs.data.messages.some((m) => m.id === recvMsg.id));
+
+    // Replying to a message then recalling the parent leaves reply intact with replyTo === null
+    const parentAck = await new Promise((resolve) =>
+      s1.emit('message:send', { conversationId: dmId, msgType: 'text', content: 'Tin gốc sẽ thu hồi' }, resolve)
+    );
+    assert.equal(parentAck.ok, true);
+    const recallReplyAck = await new Promise((resolve) =>
+      s2.emit(
+        'message:send',
+        { conversationId: dmId, msgType: 'text', content: 'Trả lời tin gốc', replyToId: parentAck.message.id },
+        resolve
+      )
+    );
+    assert.equal(recallReplyAck.ok, true);
+    assert.equal(recallReplyAck.message.replyTo.id, parentAck.message.id);
+
+    const parentDelP = waitForEvent(s2, 'message:deleted', 4000, (d) => d.messageId === parentAck.message.id);
+    const parentDelAck = await new Promise((resolve) =>
+      s1.emit('message:delete', { messageId: parentAck.message.id }, resolve)
+    );
+    assert.equal(parentDelAck.ok, true);
+    await parentDelP;
+
+    const afterParentDel = await apiJson(baseUrl, `/api/conversations/${dmId}/messages`, { token: t2 });
+    assert.ok(!afterParentDel.data.messages.some((m) => m.id === parentAck.message.id));
+    const replyAfterDel = afterParentDel.data.messages.find((m) => m.id === recallReplyAck.message.id);
+    assert.ok(replyAfterDel);
+    assert.equal(replyAfterDel.replyTo, null);
+
+    // Recalling the latest message must not leave a "đã bị thu hồi" stub in lastMessage
+    const lastAck = await new Promise((resolve) =>
+      s1.emit('message:send', { conversationId: dmId, msgType: 'text', content: 'Tin mới nhất sắp thu hồi' }, resolve)
+    );
+    assert.equal(lastAck.ok, true);
+    const lastDelP = waitForEvent(s2, 'message:deleted', 4000, (d) => d.messageId === lastAck.message.id);
+    await new Promise((resolve) => s1.emit('message:delete', { messageId: lastAck.message.id }, resolve));
+    await lastDelP;
+    const convsAfterLastDel = await apiJson(baseUrl, '/api/conversations', { token: t2 });
+    const dmAfterLastDel = convsAfterLastDel.data.conversations.find((c) => c.id === dmId);
+    assert.ok(dmAfterLastDel.lastMessage);
+    assert.equal(dmAfterLastDel.lastMessage.id, recallReplyAck.message.id);
+    assert.equal(dmAfterLastDel.lastMessage.isDeleted, false);
 
     // 9. 1-1 Call signaling
     const incDmPromise = waitForEvent(s2, 'call:incoming', 4000, (c) => c.conversationId === dmId);

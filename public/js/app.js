@@ -791,17 +791,25 @@
         conv.pinnedMessages = pinnedMessages;
       }
       if (conversationId === state.activeConvId) {
-        const target = state.messages.find((m) => m.id === messageId);
-        if (target) {
-          target.isDeleted = true;
-          target.isPinned = false;
-          target.expiresAt = null;
-          target.content = '';
-          target.fileUrl = null;
-          target.reactions = [];
-          renderMessages();
+        state.messages = state.messages.filter((m) => m.id !== messageId);
+        for (const m of state.messages) {
+          if (m.replyToId === messageId || m.replyTo?.id === messageId) {
+            m.replyToId = null;
+            m.replyTo = null;
+          }
         }
+        if (state.replyTo?.id === messageId) {
+          state.replyTo = null;
+          $('reply-preview')?.classList.add('hidden');
+        }
+        if (state.editingMessageId === messageId) {
+          state.editingMessageId = null;
+        }
+        renderMessages();
         renderPinnedBar();
+        if (!$('info-drawer').classList.contains('hidden')) {
+          loadDrawerMedia(conversationId);
+        }
       }
     });
 
