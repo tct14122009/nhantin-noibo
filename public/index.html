@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/css/style.css?v=16" />
+  <link rel="stylesheet" href="/css/style.css?v=17" />
 </head>
 <body>
   <!-- ========== AUTH VIEW ========== -->
@@ -536,6 +536,10 @@
           <span>Màu avatar</span>
           <div id="prof-colors" class="color-swatches"></div>
         </div>
+        <div class="field">
+          <span>Khung viền avatar động</span>
+          <div id="prof-frames" class="frame-picker-grid"></div>
+        </div>
         <hr class="divider" />
         <p class="section-mini-title">Đổi mật khẩu (tùy chọn)</p>
         <label class="field">
@@ -626,6 +630,38 @@
           <button type="submit" class="btn btn-primary">Áp dụng cho cả phòng</button>
         </div>
       </form>
+    </div>
+
+    <!-- Group Roles Modal -->
+    <div id="modal-roles" class="modal modal-wide hidden" role="dialog" aria-modal="true" aria-labelledby="modal-roles-title">
+      <div class="modal-header">
+        <h3 id="modal-roles-title">Quản lý Role nhóm</h3>
+        <button type="button" class="icon-btn modal-close" aria-label="Đóng">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">Tạo danh hiệu có màu riêng (kiểu Discord) và gắn cho từng thành viên trong nhóm.</p>
+        <div id="role-preset-bar" class="role-preset-bar"></div>
+        <form id="role-create-form" class="role-create-form">
+          <div class="role-create-row">
+            <input type="text" id="role-name-input" maxlength="24" placeholder="Tên Role (vd: Game thủ, Chủ xị...)" required />
+            <button type="submit" class="btn btn-primary btn-sm">+ Tạo Role</button>
+          </div>
+          <div class="role-meta-pickers">
+            <div id="role-icon-picker" class="role-icon-picker"></div>
+            <div id="role-color-picker" class="color-swatches"></div>
+          </div>
+        </form>
+        <div id="role-error" class="form-error hidden"></div>
+        <div class="field">
+          <span>Role hiện có</span>
+          <div id="role-list" class="role-list"></div>
+        </div>
+        <hr class="divider" />
+        <div class="field">
+          <span>Gắn Role cho thành viên</span>
+          <div id="role-members-list" class="role-members-list"></div>
+        </div>
+      </div>
     </div>
 
     <!-- Delete Group Confirmation Modal -->
@@ -1100,9 +1136,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/js/stickers.js?v=16"></script>
-  <script src="/js/call.js?v=16"></script>
-  <script src="/js/activities.js?v=16"></script>
-  <script src="/js/app.js?v=16"></script>
+  <script src="/js/stickers.js?v=17"></script>
+  <script src="/js/call.js?v=17"></script>
+  <script src="/js/activities.js?v=17"></script>
+  <script src="/js/app.js?v=17"></script>
 </body>
 </html>

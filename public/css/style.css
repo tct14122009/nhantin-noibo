@@ -317,6 +317,7 @@ a:focus-visible {
   border-radius: 50%;
   border: 2px solid var(--surface);
   background: var(--text-soft);
+  z-index: 4;
 }
 .avatar .status-dot.online {
   background: var(--online);
@@ -4780,5 +4781,249 @@ a:focus-visible {
   }
   .embed-meta {
     flex: 1 1 100%;
+  }
+}
+
+/* ========== Animated Avatar Frames ========== */
+.avatar[data-avatar-frame] {
+  position: relative;
+  z-index: 1;
+}
+.avatar[data-avatar-frame]::after {
+  content: '';
+  position: absolute;
+  inset: -3.5px;
+  border-radius: 50%;
+  padding: 3px;
+  pointer-events: none;
+  z-index: 2;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+.avatar-lg[data-avatar-frame]::after {
+  inset: -5px;
+  padding: 4px;
+}
+.avatar-sm[data-avatar-frame]::after {
+  inset: -2.5px;
+  padding: 2.5px;
+}
+
+.avatar[data-avatar-frame="fire"]::after {
+  background: conic-gradient(from 0deg, #F97316, #EF4444, #FACC15, #EA580C, #F97316);
+  animation: frameSpin 2.4s linear infinite;
+  filter: drop-shadow(0 0 4px rgba(249, 115, 22, 0.7));
+}
+.avatar[data-avatar-frame="sakura"]::after {
+  background: conic-gradient(from 0deg, #FBCFE8, #F472B6, #FDF2F8, #EC4899, #FBCFE8);
+  animation: frameSpin 4s linear infinite;
+  filter: drop-shadow(0 0 4px rgba(244, 114, 182, 0.6));
+}
+.avatar[data-avatar-frame="neon"]::after {
+  background: conic-gradient(from 0deg, #06B6D4, #8B5CF6, #EC4899, #F59E0B, #10B981, #06B6D4);
+  animation: frameSpin 2.8s linear infinite;
+  filter: drop-shadow(0 0 5px rgba(139, 92, 246, 0.6));
+}
+.avatar[data-avatar-frame="gold"]::after {
+  background: conic-gradient(from 0deg, #B45309, #FDE047, #F59E0B, #FEF9C3, #D97706, #B45309);
+  animation: frameSpin 3.6s linear infinite;
+  filter: drop-shadow(0 0 5px rgba(234, 179, 8, 0.65));
+}
+.avatar[data-avatar-frame="ice"]::after {
+  background: conic-gradient(from 0deg, #38BDF8, #E0F2FE, #0EA5E9, #BAE6FD, #0284C7, #38BDF8);
+  animation: frameSpin 3.8s linear infinite;
+  filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.7));
+}
+.avatar[data-avatar-frame="galaxy"]::after {
+  background: conic-gradient(from 0deg, #4338CA, #A855F7, #06B6D4, #1E1B4B, #EC4899, #4338CA);
+  animation: frameSpin 4.2s linear infinite;
+  filter: drop-shadow(0 0 5px rgba(168, 85, 247, 0.65));
+}
+@keyframes frameSpin {
+  to { transform: rotate(360deg); }
+}
+
+/* Profile Frame Picker */
+.frame-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.frame-opt {
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 9px 6px 7px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  color: var(--text);
+}
+.frame-opt.selected {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+.frame-opt-label {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ========== Group Roles (Discord-style) ========== */
+.msg-sender-head,
+.drawer-member-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.msg-sender-head {
+  margin-bottom: 2px;
+}
+.role-pill {
+  --role-color: #0F766E;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--role-color);
+  background: color-mix(in srgb, var(--role-color) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--role-color) 36%, transparent);
+  white-space: nowrap;
+}
+.role-preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.role-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.role-create-row {
+  display: flex;
+  gap: 8px;
+}
+.role-create-row input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+}
+.role-meta-pickers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.role-icon-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.role-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.role-icon-btn.selected {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+.role-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.role-chip-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 4px 2px 2px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+.role-del-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.role-del-btn:hover {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+.role-members-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.role-member-assign-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.role-select {
+  height: 32px;
+  max-width: 170px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  padding: 0 8px;
+  font-size: 12.5px;
+}
+
+@media (max-width: 768px) {
+  .frame-picker-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .role-member-assign-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .role-select {
+    max-width: none;
   }
 }

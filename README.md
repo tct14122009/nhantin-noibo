@@ -16,7 +16,8 @@
   - **Ảnh đại diện nhóm, Chủ đề màu sắc, Hình nền & Hiệu ứng nền động**: đổi ảnh đại diện cho từng nhóm chat, chọn 6 tông màu chủ đề, 4 họa tiết nền (hoặc ảnh nền riêng) kèm **6 hiệu ứng nền động** (*Cực quang, Tuyết rơi, Hoa anh đào, Đom đóm, Bong bóng, Sao băng*) — đồng bộ trực tiếp cho cả phòng.
   - **Kho Ảnh / Tệp / Link chung**: xem lại toàn bộ ảnh (có lightbox), tệp/bản ghi âm và link đã chia sẻ trong phòng ngay tại ngăn Thông tin.
   - **Cài như App (PWA) & Thông báo nổi**: cài đặt ra màn hình chính điện thoại/máy tính, bật nút chuông để nhận thông báo nổi khi có tin nhắn hoặc cuộc gọi đến lúc ở tab khác.
-  - **Upload ảnh đại diện thật** trong phần Hồ sơ cá nhân.
+  - **Upload ảnh đại diện thật & 6 Khung viền Avatar động** (*Vòng lửa, Hoa anh đào, Cầu vồng Neon, Vàng hoàng gia, Tuyết băng, Dải ngân hà*) trong phần Hồ sơ cá nhân.
+  - **Hệ thống Role nhóm kiểu Discord**: Trưởng nhóm và Admin có thể tạo các Role có màu sắc & biểu tượng riêng (vd: *👑 VIP, 🎮 Game thủ, 🦉 Cú đêm...*) và gắn cho từng thành viên — hiển thị ngay cạnh tên trong khung chat và danh sách thành viên.
   - Trả lời (reply) tin nhắn, thả cảm xúc emoji, thu hồi tin nhắn, tìm kiếm tin nhắn, trạng thái Online/Offline, đang nhập (typing) và đếm tin chưa đọc.
   - **Cảnh báo phím chụp/lưu/in màn hình**: tự gửi thông báo vào phòng chat khi phát hiện phím tắt chụp màn hình (`PrintScreen`, `Cmd+Shift+3/4/5`, `Win+Shift+S`), lưu (`Ctrl+S`) hoặc in trang (`Ctrl+P`) *(phạm vi hỗ trợ trên trình duyệt máy tính — không bắt được nút cứng điện thoại hoặc phần mềm quay màn hình ngoài)*.
 - **Giải trí cùng hội bạn**

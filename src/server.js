@@ -35,6 +35,7 @@ const {
   createSystemMessage,
   purgeExpiredMessages,
   getCustomStickers,
+  getGroupRoles,
 } = require('./db');
 const { signToken, verifyToken, pickAvatarColor, requireAuth, requireAdmin } = require('./auth');
 const { CallManager } = require('./callManager');
@@ -253,6 +254,8 @@ const ALLOWED_BG_EFFECTS = {
   bubbles: 'Bong bóng bay',
   stars: 'Sao băng đêm',
 };
+const ALLOWED_AVATAR_FRAMES = new Set(['none', 'fire', 'sakura', 'neon', 'gold', 'ice', 'galaxy']);
+const MAX_GROUP_ROLES = 15;
 const ALLOWED_TTL_SECONDS = new Set([10, 30, 60, 300]);
 
 const onlineUsers = new Map(); // userId -> Set<socketId>
@@ -605,9 +608,17 @@ app.patch('/api/auth/profile', requireAuth, async (req, res) => {
       await queryRun('UPDATE users SET password_hash = ? WHERE id = ?', [newHash, req.user.id]);
     }
 
+    let avatarFrame = req.user.avatarFrame || 'none';
+    if (typeof req.body?.avatarFrame === 'string') {
+      if (!ALLOWED_AVATAR_FRAMES.has(req.body.avatarFrame)) {
+        return res.status(400).json({ error: 'Khung viền avatar không hợp lệ.' });
+      }
+      avatarFrame = req.body.avatarFrame;
+    }
+
     await queryRun(
-      'UPDATE users SET display_name = ?, status_text = ?, avatar_color = ?, avatar_url = ? WHERE id = ?',
-      [displayName, statusText, avatarColor, avatarUrl, req.user.id]
+      'UPDATE users SET display_name = ?, status_text = ?, avatar_color = ?, avatar_url = ?, avatar_frame = ? WHERE id = ?',
+      [displayName, statusText, avatarColor, avatarUrl, avatarFrame, req.user.id]
     );
 
     const updated = sanitizeUser(await getUserById(req.user.id));
@@ -1108,6 +1119,167 @@ app.delete('/api/conversations/:id/members/:userId', requireAuth, async (req, re
   } catch (err) {
     console.error('Remove member error:', err);
     res.status(500).json({ error: 'Không thể cập nhật thành viên nhóm.' });
+  }
+});
+
+// Group Roles: Create custom role (Owner or Admin)
+app.post('/api/conversations/:id/roles', requireAuth, async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    const conv = await queryGet('SELECT id, type FROM conversations WHERE id = ?', [convId]);
+    if (!conv || conv.type !== 'group') {
+      return res.status(404).json({ error: 'Không tìm thấy nhóm chat.' });
+    }
+    const membership = await queryGet(
+      'SELECT member_role FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+      [convId, req.user.id]
+    );
+    const canManage = req.user.role === 'admin' || (membership && membership.member_role === 'owner');
+    if (!canManage) {
+      return res.status(403).json({ error: 'Chỉ trưởng nhóm hoặc quản trị viên mới có quyền quản lý Role.' });
+    }
+
+    const name = String(req.body?.name || '').trim().slice(0, 24);
+    const color = String(req.body?.color || '').trim();
+    const icon = String(req.body?.icon || '🏷️').trim().slice(0, 8) || '🏷️';
+    if (name.length < 1) {
+      return res.status(400).json({ error: 'Vui lòng nhập tên Role (1–24 ký tự).' });
+    }
+    if (!/^#[0-9a-fA-F]{6}$/.test(color)) {
+      return res.status(400).json({ error: 'Màu sắc Role không hợp lệ.' });
+    }
+
+    const existingRoles = await getGroupRoles(convId);
+    if (existingRoles.length >= MAX_GROUP_ROLES) {
+      return res.status(400).json({ error: `Mỗi nhóm tối đa ${MAX_GROUP_ROLES} Role.` });
+    }
+
+    const roleId = await insertReturningId(
+      'INSERT INTO group_roles (conversation_id, name, color, icon, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [convId, name, color, icon, req.user.id, nowUtc()]
+    );
+    const roles = await getGroupRoles(convId);
+    const role = roles.find((r) => r.id === roleId) || null;
+
+    await emitConversationUpdate(convId, 'conversation:updated');
+    res.status(201).json({
+      ok: true,
+      role,
+      roles,
+      conversation: enrichConversationForViewer(await getConversationDetail(convId, req.user.id)),
+    });
+  } catch (err) {
+    console.error('Create group role error:', err);
+    res.status(500).json({ error: 'Không thể tạo Role mới.' });
+  }
+});
+
+// Group Roles: Delete custom role (Owner or Admin)
+app.delete('/api/conversations/:id/roles/:roleId', requireAuth, async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    const roleId = Number(req.params.roleId);
+    const conv = await queryGet('SELECT id, type FROM conversations WHERE id = ?', [convId]);
+    if (!conv || conv.type !== 'group') {
+      return res.status(404).json({ error: 'Không tìm thấy nhóm chat.' });
+    }
+    const membership = await queryGet(
+      'SELECT member_role FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+      [convId, req.user.id]
+    );
+    const canManage = req.user.role === 'admin' || (membership && membership.member_role === 'owner');
+    if (!canManage) {
+      return res.status(403).json({ error: 'Chỉ trưởng nhóm hoặc quản trị viên mới có quyền xóa Role.' });
+    }
+
+    const existing = await queryGet(
+      'SELECT id FROM group_roles WHERE id = ? AND conversation_id = ?',
+      [roleId, convId]
+    );
+    if (!existing) {
+      return res.status(404).json({ error: 'Không tìm thấy Role này.' });
+    }
+
+    await queryRun(
+      'UPDATE conversation_members SET role_id = NULL WHERE conversation_id = ? AND role_id = ?',
+      [convId, roleId]
+    );
+    await queryRun('DELETE FROM group_roles WHERE id = ? AND conversation_id = ?', [roleId, convId]);
+
+    const roles = await getGroupRoles(convId);
+    await emitConversationUpdate(convId, 'conversation:updated');
+    res.json({
+      ok: true,
+      roles,
+      conversation: enrichConversationForViewer(await getConversationDetail(convId, req.user.id)),
+    });
+  } catch (err) {
+    console.error('Delete group role error:', err);
+    res.status(500).json({ error: 'Không thể xóa Role.' });
+  }
+});
+
+// Group Roles: Assign or clear role for a member (Owner or Admin)
+app.patch('/api/conversations/:id/members/:userId/role', requireAuth, async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    const targetUserId = Number(req.params.userId);
+    const conv = await queryGet('SELECT id, type FROM conversations WHERE id = ?', [convId]);
+    if (!conv || conv.type !== 'group') {
+      return res.status(404).json({ error: 'Không tìm thấy nhóm chat.' });
+    }
+    const membership = await queryGet(
+      'SELECT member_role FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+      [convId, req.user.id]
+    );
+    const canManage = req.user.role === 'admin' || (membership && membership.member_role === 'owner');
+    if (!canManage) {
+      return res.status(403).json({ error: 'Chỉ trưởng nhóm hoặc quản trị viên mới có quyền gắn Role.' });
+    }
+    if (!targetUserId || !(await isConversationMember(convId, targetUserId))) {
+      return res.status(404).json({ error: 'Thành viên không thuộc nhóm này.' });
+    }
+
+    const rawRoleId = req.body?.roleId;
+    let nextRole = null;
+    if (rawRoleId === null || rawRoleId === '' || rawRoleId === 0 || rawRoleId === undefined) {
+      await queryRun(
+        'UPDATE conversation_members SET role_id = NULL WHERE conversation_id = ? AND user_id = ?',
+        [convId, targetUserId]
+      );
+    } else {
+      const roleId = Number(rawRoleId);
+      const roleRow = await queryGet(
+        'SELECT id, name, color, icon FROM group_roles WHERE id = ? AND conversation_id = ?',
+        [roleId, convId]
+      );
+      if (!roleRow) {
+        return res.status(400).json({ error: 'Role không tồn tại trong nhóm này.' });
+      }
+      nextRole = roleRow;
+      await queryRun(
+        'UPDATE conversation_members SET role_id = ? WHERE conversation_id = ? AND user_id = ?',
+        [roleId, convId, targetUserId]
+      );
+    }
+
+    const targetUser = await getUserById(targetUserId);
+    const targetName = targetUser ? targetUser.display_name : 'thành viên';
+    const actorName = await getMemberEffectiveName(convId, req.user.id, req.user.displayName);
+    const sysText = nextRole
+      ? `🏷️ ${actorName} đã gắn role "${nextRole.icon} ${nextRole.name}" cho ${targetName}`
+      : `🏷️ ${actorName} đã gỡ role của ${targetName}`;
+    const sysMsg = await createSystemMessage(convId, req.user.id, sysText, 'system');
+    if (io) io.to(`conv:${convId}`).emit('message:new', sysMsg);
+
+    await emitConversationUpdate(convId, 'conversation:updated');
+    res.json({
+      ok: true,
+      conversation: enrichConversationForViewer(await getConversationDetail(convId, req.user.id)),
+    });
+  } catch (err) {
+    console.error('Assign group role error:', err);
+    res.status(500).json({ error: 'Không thể cập nhật Role thành viên.' });
   }
 });
 

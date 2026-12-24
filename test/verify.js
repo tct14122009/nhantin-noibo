@@ -1292,6 +1292,82 @@ async function run() {
     });
     assert.equal(reDel.status, 404);
 
+    // 10q-3. Avatar Frames & Group Roles (Discord-style)
+    const badFrame = await apiJson(baseUrl, '/api/auth/profile', {
+      method: 'PATCH',
+      token: t1,
+      body: { avatarFrame: 'rainbow-invalid' },
+    });
+    assert.equal(badFrame.status, 400);
+
+    const okFrame = await apiJson(baseUrl, '/api/auth/profile', {
+      method: 'PATCH',
+      token: t1,
+      body: { avatarFrame: 'neon' },
+    });
+    assert.equal(okFrame.status, 200);
+    assert.equal(okFrame.data.user.avatarFrame, 'neon');
+
+    const meFrame = await apiJson(baseUrl, '/api/auth/me', { token: t1 });
+    assert.equal(meFrame.data.user.avatarFrame, 'neon');
+
+    // Non-owner regular member (bob) cannot create role in Alice's group (grpId)
+    const badRolePerm = await apiJson(baseUrl, `/api/conversations/${grpId}/roles`, {
+      method: 'POST',
+      token: t2,
+      body: { name: 'Hack', color: '#1D4ED8', icon: '👑' },
+    });
+    assert.equal(badRolePerm.status, 403);
+
+    // Owner/Admin (alice) creates role
+    const createRole = await apiJson(baseUrl, `/api/conversations/${grpId}/roles`, {
+      method: 'POST',
+      token: t1,
+      body: { name: 'Game thủ', color: '#1D4ED8', icon: '🎮' },
+    });
+    assert.equal(createRole.status, 201);
+    const createdRoleId = createRole.data.role.id;
+    assert.equal(createRole.data.role.name, 'Game thủ');
+
+    // Assign role to Bob
+    const roleConvUpdP = waitForEvent(
+      s2,
+      'conversation:updated',
+      4000,
+      (c) => c.id === grpId && c.members.some((m) => m.id === r2.data.user.id && m.groupRole?.name === 'Game thủ')
+    );
+    const assignRole = await apiJson(
+      baseUrl,
+      `/api/conversations/${grpId}/members/${r2.data.user.id}/role`,
+      { method: 'PATCH', token: t1, body: { roleId: createdRoleId } }
+    );
+    assert.equal(assignRole.status, 200);
+    await roleConvUpdP;
+
+    // Bob sends a message -> sender includes avatarFrame & groupRole
+    const roleMsgAck = await new Promise((resolve) =>
+      s2.emit('message:send', { conversationId: grpId, msgType: 'text', content: 'Alo team!' }, resolve)
+    );
+    assert.equal(roleMsgAck.ok, true);
+    assert.equal(roleMsgAck.message.sender.groupRole.name, 'Game thủ');
+    assert.equal(roleMsgAck.message.sender.groupRole.color, '#1D4ED8');
+
+    // Alice sends a message -> sender includes avatarFrame 'neon'
+    const frameMsgAck = await new Promise((resolve) =>
+      s1.emit('message:send', { conversationId: grpId, msgType: 'text', content: 'Vào game thôi!' }, resolve)
+    );
+    assert.equal(frameMsgAck.ok, true);
+    assert.equal(frameMsgAck.message.sender.avatarFrame, 'neon');
+
+    // Delete role -> clears groupRole on assigned member cleanly
+    const delRole = await apiJson(baseUrl, `/api/conversations/${grpId}/roles/${createdRoleId}`, {
+      method: 'DELETE',
+      token: t1,
+    });
+    assert.equal(delRole.status, 200);
+    const bobMemberAfter = delRole.data.conversation.members.find((m) => m.id === r2.data.user.id);
+    assert.equal(bobMemberAfter.groupRole, null);
+
     // 11. Legacy DB auto-migration test (in a subprocess against an old schema DB)
     const legacyDbPath = path.join(tmpDir, 'legacy.db');
     const { DatabaseSync } = require('node:sqlite');
@@ -1317,8 +1393,9 @@ async function run() {
           if (!old || old.content !== 'Legacy hello') process.exit(2);
           await queryRun("INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (1, 1, 'cafe', 'sticker')");
           await queryRun("INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (1, 1, '', 'audio')");
-          await queryRun("UPDATE users SET avatar_url = '/uploads/a.png' WHERE id = 1");
-          await queryRun("UPDATE conversation_members SET nickname = 'Boss' WHERE conversation_id = 1 AND user_id = 1");
+          await queryRun("UPDATE users SET avatar_url = '/uploads/a.png', avatar_frame = 'fire' WHERE id = 1");
+          await queryRun("INSERT INTO group_roles (conversation_id, name, color, icon, created_by) VALUES (1, 'VIP', '#D97706', '👑', 1)");
+          await queryRun("UPDATE conversation_members SET nickname = 'Boss', role_id = 1 WHERE conversation_id = 1 AND user_id = 1");
           await queryRun("UPDATE conversations SET avatar_url = '/uploads/grp.png', theme_id = 'ocean', wallpaper_url = 'pattern:dots', bg_effect = 'aurora' WHERE id = 1");
           await queryRun("INSERT INTO messages (conversation_id, sender_id, content, msg_type, ttl_seconds, is_expired) VALUES (1, 1, '', 'text', 10, 1)");
           await closeDb();

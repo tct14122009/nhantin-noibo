@@ -63,6 +63,7 @@ async function initPostgres() {
       role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('admin','member')),
       avatar_color TEXT NOT NULL,
       avatar_url TEXT NOT NULL DEFAULT '',
+      avatar_frame TEXT NOT NULL DEFAULT 'none',
       status_text TEXT NOT NULL DEFAULT '',
       is_active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
@@ -81,10 +82,21 @@ async function initPostgres() {
       updated_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
     );
 
+    CREATE TABLE IF NOT EXISTS group_roles (
+      id SERIAL PRIMARY KEY,
+      conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      color TEXT NOT NULL,
+      icon TEXT NOT NULL DEFAULT '🏷️',
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
     CREATE TABLE IF NOT EXISTS conversation_members (
       conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       member_role TEXT NOT NULL DEFAULT 'member' CHECK(member_role IN ('owner','member')),
+      role_id INTEGER REFERENCES group_roles(id) ON DELETE SET NULL,
       nickname TEXT NOT NULL DEFAULT '',
       last_read_message_id INTEGER NOT NULL DEFAULT 0,
       joined_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
@@ -160,12 +172,15 @@ async function initPostgres() {
     CREATE INDEX IF NOT EXISTS idx_conv_members_user ON conversation_members(user_id);
     CREATE INDEX IF NOT EXISTS idx_polls_conv_id ON polls(conversation_id);
     CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(is_deleted, expires_at);
+    CREATE INDEX IF NOT EXISTS idx_group_roles_conv ON group_roles(conversation_id);
   `);
 
   // Idempotent column migrations for existing PostgreSQL databases
   await pgPool.query(`
     ALTER TABLE conversations ADD COLUMN IF NOT EXISTS avatar_url TEXT NOT NULL DEFAULT '';
     ALTER TABLE conversations ADD COLUMN IF NOT EXISTS bg_effect TEXT NOT NULL DEFAULT 'none';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_frame TEXT NOT NULL DEFAULT 'none';
+    ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS role_id INTEGER REFERENCES group_roles(id) ON DELETE SET NULL;
   `);
 }
 
@@ -178,10 +193,16 @@ function runSqliteMigrations() {
   if (!userCols.has('avatar_url')) {
     sqliteDb.exec("ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
   }
+  if (!userCols.has('avatar_frame')) {
+    sqliteDb.exec("ALTER TABLE users ADD COLUMN avatar_frame TEXT NOT NULL DEFAULT 'none'");
+  }
 
   const memberCols = getSqliteTableColumns('conversation_members');
   if (!memberCols.has('nickname')) {
     sqliteDb.exec("ALTER TABLE conversation_members ADD COLUMN nickname TEXT NOT NULL DEFAULT ''");
+  }
+  if (!memberCols.has('role_id')) {
+    sqliteDb.exec('ALTER TABLE conversation_members ADD COLUMN role_id INTEGER');
   }
 
   const convCols = getSqliteTableColumns('conversations');
@@ -291,6 +312,18 @@ function runSqliteMigrations() {
   }
 
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(is_deleted, expires_at)');
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS group_roles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      color TEXT NOT NULL,
+      icon TEXT NOT NULL DEFAULT '🏷️',
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_group_roles_conv ON group_roles(conversation_id);
+  `);
 }
 
 function initSqlite() {
@@ -310,6 +343,7 @@ function initSqlite() {
       role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('admin','member')),
       avatar_color TEXT NOT NULL,
       avatar_url TEXT NOT NULL DEFAULT '',
+      avatar_frame TEXT NOT NULL DEFAULT 'none',
       status_text TEXT NOT NULL DEFAULT '',
       is_active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -328,10 +362,21 @@ function initSqlite() {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS group_roles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      color TEXT NOT NULL,
+      icon TEXT NOT NULL DEFAULT '🏷️',
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS conversation_members (
       conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       member_role TEXT NOT NULL DEFAULT 'member' CHECK(member_role IN ('owner','member')),
+      role_id INTEGER REFERENCES group_roles(id) ON DELETE SET NULL,
       nickname TEXT NOT NULL DEFAULT '',
       last_read_message_id INTEGER NOT NULL DEFAULT 0,
       joined_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -503,6 +548,7 @@ function sanitizeUser(row) {
     role: row.role,
     avatarColor: row.avatar_color,
     avatarUrl: row.avatar_url || '',
+    avatarFrame: row.avatar_frame || 'none',
     statusText: row.status_text || '',
     isActive: Number(row.is_active) === 1,
     createdAt: row.created_at,
@@ -540,6 +586,49 @@ async function getConversationMemberIds(conversationId) {
     [Number(conversationId)]
   );
   return rows.map((r) => Number(r.user_id));
+}
+
+async function getGroupRoles(conversationId) {
+  const rows = await queryAll(
+    `SELECT id, conversation_id, name, color, icon, created_by, created_at
+     FROM group_roles
+     WHERE conversation_id = ?
+     ORDER BY id ASC`,
+    [Number(conversationId)]
+  );
+  return rows.map((r) => ({
+    id: Number(r.id),
+    conversationId: Number(r.conversation_id),
+    name: r.name,
+    color: r.color,
+    icon: r.icon || '🏷️',
+    createdBy: r.created_by !== null && r.created_by !== undefined ? Number(r.created_by) : null,
+    createdAt: r.created_at,
+  }));
+}
+
+async function getMemberContext(conversationId, userId) {
+  const row = await queryGet(
+    `SELECT cm.nickname, cm.role_id,
+            gr.name AS role_name, gr.color AS role_color, gr.icon AS role_icon
+     FROM conversation_members cm
+     LEFT JOIN group_roles gr ON gr.id = cm.role_id
+     WHERE cm.conversation_id = ? AND cm.user_id = ?`,
+    [Number(conversationId), Number(userId)]
+  );
+  const groupRole =
+    row && row.role_id && row.role_name
+      ? {
+          id: Number(row.role_id),
+          name: row.role_name,
+          color: row.role_color || '#0F766E',
+          icon: row.role_icon || '🏷️',
+        }
+      : null;
+  return {
+    nickname: row?.nickname || '',
+    groupRole,
+  };
 }
 
 async function getMemberNickname(conversationId, userId) {
@@ -613,7 +702,8 @@ async function getPollByMessageId(messageId) {
 async function formatMessage(msgRow) {
   if (!msgRow) return null;
   const sender = await getUserById(msgRow.sender_id);
-  const nickname = await getMemberNickname(msgRow.conversation_id, msgRow.sender_id);
+  const memberCtx = await getMemberContext(msgRow.conversation_id, msgRow.sender_id);
+  const nickname = memberCtx.nickname;
 
   let replyTo = null;
   if (msgRow.reply_to_id) {
@@ -651,6 +741,8 @@ async function formatMessage(msgRow) {
           nickname,
           avatarColor: sender.avatar_color,
           avatarUrl: sender.avatar_url || '',
+          avatarFrame: sender.avatar_frame || 'none',
+          groupRole: memberCtx.groupRole,
           role: sender.role,
         }
       : {
@@ -661,6 +753,8 @@ async function formatMessage(msgRow) {
           nickname: '',
           avatarColor: '#6E675F',
           avatarUrl: '',
+          avatarFrame: 'none',
+          groupRole: null,
           role: 'member',
         },
     content: isDeleted ? '' : msgRow.content,
@@ -701,9 +795,12 @@ async function getConversationDetail(conversationId, viewerUserId) {
   const conv = await queryGet('SELECT * FROM conversations WHERE id = ?', [convId]);
   if (!conv) return null;
 
+  const roles = conv.type === 'group' ? await getGroupRoles(convId) : [];
+  const roleMap = new Map(roles.map((r) => [r.id, { id: r.id, name: r.name, color: r.color, icon: r.icon }]));
+
   const memberRows = await queryAll(
-    `SELECT u.id, u.username, u.display_name, u.role, u.avatar_color, u.avatar_url, u.status_text, u.is_active,
-            cm.member_role, cm.nickname, cm.last_read_message_id, cm.joined_at
+    `SELECT u.id, u.username, u.display_name, u.role, u.avatar_color, u.avatar_url, u.avatar_frame, u.status_text, u.is_active,
+            cm.member_role, cm.role_id, cm.nickname, cm.last_read_message_id, cm.joined_at
      FROM conversation_members cm
      JOIN users u ON u.id = cm.user_id
      WHERE cm.conversation_id = ?
@@ -719,6 +816,8 @@ async function getConversationDetail(conversationId, viewerUserId) {
     role: m.role,
     avatarColor: m.avatar_color,
     avatarUrl: m.avatar_url || '',
+    avatarFrame: m.avatar_frame || 'none',
+    groupRole: m.role_id ? roleMap.get(Number(m.role_id)) || null : null,
     statusText: m.status_text || '',
     isActive: Number(m.is_active) === 1,
     memberRole: m.member_role,
@@ -759,6 +858,7 @@ async function getConversationDetail(conversationId, viewerUserId) {
     createdAt: conv.created_at,
     updatedAt: conv.updated_at,
     members,
+    roles,
     otherUser,
     lastMessage: await formatMessage(lastMsgRow),
     pinnedMessages: await getPinnedMessages(convId),
@@ -874,4 +974,5 @@ module.exports = {
   createSystemMessage,
   purgeExpiredMessages,
   getCustomStickers,
+  getGroupRoles,
 };

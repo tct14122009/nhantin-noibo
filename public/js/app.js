@@ -36,6 +36,33 @@
     { id: 'bubbles', label: 'Bong bóng', icon: '🫧' },
     { id: 'stars', label: 'Sao băng', icon: '🌠' },
   ];
+  const AVATAR_FRAMES = [
+    { id: 'none', label: 'Mặc định', icon: '⭕' },
+    { id: 'fire', label: 'Vòng lửa', icon: '🔥' },
+    { id: 'sakura', label: 'Anh đào', icon: '🌸' },
+    { id: 'neon', label: 'Cầu vồng', icon: '🌈' },
+    { id: 'gold', label: 'Hoàng gia', icon: '👑' },
+    { id: 'ice', label: 'Tuyết băng', icon: '❄️' },
+    { id: 'galaxy', label: 'Ngân hà', icon: '🌌' },
+  ];
+  const ROLE_COLORS = [
+    '#0F766E',
+    '#1D4ED8',
+    '#7C3AED',
+    '#DB2777',
+    '#DC2626',
+    '#D97706',
+    '#16A34A',
+    '#475569',
+  ];
+  const ROLE_ICONS = ['👑', '🎮', '🦉', '🔥', '🎵', '⭐', '🛡️', '🎨', '📸', '💎', '🤖', '🏷️'];
+  const ROLE_PRESETS = [
+    { icon: '👑', name: 'VIP', color: '#D97706' },
+    { icon: '🎮', name: 'Game thủ', color: '#1D4ED8' },
+    { icon: '🦉', name: 'Cú đêm', color: '#7C3AED' },
+    { icon: '🔥', name: 'Gánh team', color: '#DC2626' },
+    { icon: '🎵', name: 'DJ phòng', color: '#0F766E' },
+  ];
 
   const SESSION_TOKEN_KEY = 'tuhop_session_token';
   const REMEMBER_TOKEN_KEY = 'tuhop_remember_token';
@@ -113,6 +140,9 @@
     msgSearchQuery: '',
     selectedAvatarColor: '#0F766E',
     selectedAvatarUrl: '',
+    selectedAvatarFrame: 'none',
+    draftRoleColor: '#1D4ED8',
+    draftRoleIcon: '🎮',
     socket: null,
     baseTitle: 'Tụ Họp — Nhắn tin & Gọi nhóm bạn bè',
   };
@@ -350,10 +380,21 @@
     }
   }
 
-  function createAvatarEl(name, color, { size = 'md', isGroup = false, showDot = false, online = false, avatarUrl = '' } = {}) {
+  function applyAvatarFrame(el, frame) {
+    if (!el) return;
+    if (frame && frame !== 'none') el.setAttribute('data-avatar-frame', frame);
+    else el.removeAttribute('data-avatar-frame');
+  }
+
+  function createAvatarEl(
+    name,
+    color,
+    { size = 'md', isGroup = false, showDot = false, online = false, avatarUrl = '', avatarFrame = 'none' } = {}
+  ) {
     const el = document.createElement('div');
     el.className = `avatar avatar-${size}${isGroup ? ' is-group' : ''}`;
     el.style.background = color || '#0F766E';
+    applyAvatarFrame(el, isGroup ? 'none' : avatarFrame);
     fillAvatarContent(el, name, avatarUrl, isGroup);
     if (showDot) {
       const dot = document.createElement('span');
@@ -465,6 +506,7 @@
     if (!state.user) return;
     const avatar = $('me-avatar');
     avatar.style.background = state.user.avatarColor;
+    applyAvatarFrame(avatar, state.user.avatarFrame || 'none');
     fillAvatarContent(avatar, state.user.displayName, state.user.avatarUrl, false);
     $('me-name').textContent = state.user.displayName;
     $('me-status').textContent = state.user.statusText || `@${state.user.username}`;
@@ -574,7 +616,9 @@
         applyRoomTheme(conv);
         renderPinnedBar();
         renderActivityBanner();
+        renderMessages();
         if (!$('info-drawer').classList.contains('hidden')) renderInfoDrawer();
+        if (!$('modal-roles').classList.contains('hidden')) renderRolesModal();
       }
     });
 
@@ -894,6 +938,7 @@
         showDot: isDm,
         online,
         avatarUrl: isDm ? conv.otherUser?.avatarUrl || '' : conv.avatarUrl || '',
+        avatarFrame: isDm ? conv.otherUser?.avatarFrame || 'none' : 'none',
       })
     );
 
@@ -1120,6 +1165,7 @@
     const avatarEl = $('chat-avatar');
     avatarEl.className = `avatar avatar-md${!isDm ? ' is-group' : ''}`;
     avatarEl.style.background = getConvDisplayColor(conv);
+    applyAvatarFrame(avatarEl, isDm ? conv.otherUser?.avatarFrame || 'none' : 'none');
     fillAvatarContent(
       avatarEl,
       conv.name,
@@ -1495,12 +1541,18 @@
     row.className = `msg-row${isSelf ? ' self' : ''}${!prevSameSender ? ' grouped-start' : ''}`;
     row.dataset.messageId = String(msg.id);
 
+    const conv = getActiveConversation();
+    const liveSender = conv?.members?.find((m) => m.id === msg.senderId) || null;
+    const senderFrame = liveSender?.avatarFrame || msg.sender?.avatarFrame || 'none';
+    const senderGroupRole = liveSender ? liveSender.groupRole || null : msg.sender?.groupRole || null;
+
     if (!isSelf) {
       if (!prevSameSender) {
         row.appendChild(
           createAvatarEl(msg.sender?.displayName, msg.sender?.avatarColor, {
             size: 'sm',
-            avatarUrl: msg.sender?.avatarUrl || '',
+            avatarUrl: liveSender?.avatarUrl || msg.sender?.avatarUrl || '',
+            avatarFrame: senderFrame,
           })
         );
       } else {
@@ -1513,12 +1565,20 @@
     const col = document.createElement('div');
     col.className = 'msg-col';
 
-    const conv = getActiveConversation();
     if (!isSelf && !prevSameSender && conv?.type === 'group') {
+      const senderHead = document.createElement('div');
+      senderHead.className = 'msg-sender-head';
       const senderName = document.createElement('span');
       senderName.className = 'msg-sender-name';
       senderName.textContent = msg.sender?.displayName || 'Người dùng';
-      col.appendChild(senderName);
+      if (senderGroupRole?.color) {
+        senderName.style.color = senderGroupRole.color;
+      }
+      senderHead.appendChild(senderName);
+      if (senderGroupRole) {
+        senderHead.appendChild(createRolePill(senderGroupRole));
+      }
+      col.appendChild(senderHead);
     }
 
     if (msg.isPinned && !msg.isDeleted) {
@@ -2613,6 +2673,7 @@
         size: 'lg',
         isGroup: !isDm,
         avatarUrl: isDm ? conv.otherUser?.avatarUrl || '' : conv.avatarUrl || '',
+        avatarFrame: isDm ? conv.otherUser?.avatarFrame || 'none' : 'none',
       })
     );
     const title = document.createElement('h4');
@@ -2701,6 +2762,14 @@
     hero.appendChild(themeBtn);
 
     if (canManage) {
+      const roleManageBtn = document.createElement('button');
+      roleManageBtn.type = 'button';
+      roleManageBtn.id = 'drawer-roles-btn';
+      roleManageBtn.className = 'btn btn-soft btn-sm';
+      roleManageBtn.textContent = '🏷️ Quản lý Role';
+      roleManageBtn.addEventListener('click', openRolesModal);
+      hero.appendChild(roleManageBtn);
+
       const renameBtn = document.createElement('button');
       renameBtn.type = 'button';
       renameBtn.className = 'btn btn-outline btn-sm';
@@ -2751,19 +2820,25 @@
           showDot: true,
           online,
           avatarUrl: m.avatarUrl || '',
+          avatarFrame: m.avatarFrame || 'none',
         })
       );
       const txt = document.createElement('div');
+      const nameRow = document.createElement('div');
+      nameRow.className = 'drawer-member-name-row';
       const nameEl = document.createElement('strong');
       const shownName = m.nickname ? `${m.nickname} (${m.displayName})` : m.displayName;
       nameEl.textContent = m.id === state.user.id ? `${shownName} · Bạn` : shownName;
+      if (m.groupRole?.color) nameEl.style.color = m.groupRole.color;
+      nameRow.appendChild(nameEl);
+      if (m.groupRole) nameRow.appendChild(createRolePill(m.groupRole));
       const roleEl = document.createElement('small');
       const tags = [];
       if (m.role === 'admin') tags.push('Admin');
       if (!isDm && m.memberRole === 'owner') tags.push('Trưởng nhóm');
       tags.push(online ? 'Online' : 'Offline');
       roleEl.textContent = tags.join(' · ');
-      txt.appendChild(nameEl);
+      txt.appendChild(nameRow);
       txt.appendChild(roleEl);
       left.appendChild(txt);
       row.appendChild(left);
@@ -3051,6 +3126,7 @@
           showDot: true,
           online,
           avatarUrl: u.avatarUrl || '',
+          avatarFrame: u.avatarFrame || 'none',
         })
       );
       const txt = document.createElement('div');
@@ -3268,15 +3344,219 @@
     $('profile-error').classList.add('hidden');
     state.selectedAvatarColor = state.user.avatarColor;
     state.selectedAvatarUrl = state.user.avatarUrl || '';
+    state.selectedAvatarFrame = state.user.avatarFrame || 'none';
     renderProfileAvatarPreview();
     renderColorSwatches();
+    renderAvatarFramePicker();
     openModal('modal-profile');
+  }
+
+  function createRolePill(role) {
+    const pill = document.createElement('span');
+    pill.className = 'role-pill';
+    const color = role?.color || '#0F766E';
+    pill.style.setProperty('--role-color', color);
+    pill.textContent = `${role.icon || '🏷️'} ${role.name}`;
+    return pill;
   }
 
   function renderProfileAvatarPreview() {
     const preview = $('prof-avatar-preview');
     preview.style.background = state.selectedAvatarColor;
+    applyAvatarFrame(preview, state.selectedAvatarFrame);
     fillAvatarContent(preview, state.user?.displayName || '?', state.selectedAvatarUrl, false);
+  }
+
+  function renderAvatarFramePicker() {
+    const wrap = $('prof-frames');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    for (const f of AVATAR_FRAMES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `frame-opt${state.selectedAvatarFrame === f.id ? ' selected' : ''}`;
+      btn.dataset.frameId = f.id;
+      const mini = document.createElement('span');
+      mini.className = 'avatar avatar-sm';
+      mini.style.background = state.selectedAvatarColor;
+      mini.textContent = getInitials(state.user?.displayName || 'U');
+      applyAvatarFrame(mini, f.id);
+      const lbl = document.createElement('span');
+      lbl.className = 'frame-opt-label';
+      lbl.textContent = f.label;
+      btn.appendChild(mini);
+      btn.appendChild(lbl);
+      btn.addEventListener('click', () => {
+        state.selectedAvatarFrame = f.id;
+        renderAvatarFramePicker();
+        renderProfileAvatarPreview();
+      });
+      wrap.appendChild(btn);
+    }
+  }
+
+  function openRolesModal() {
+    const conv = getActiveConversation();
+    if (!conv || conv.type !== 'group') return;
+    $('role-error').classList.add('hidden');
+    $('role-name-input').value = '';
+    renderRolesModal();
+    openModal('modal-roles');
+  }
+
+  function renderRolesModal() {
+    const conv = getActiveConversation();
+    if (!conv || conv.type !== 'group') return;
+
+    // Presets
+    const presetBar = $('role-preset-bar');
+    presetBar.innerHTML = '';
+    for (const p of ROLE_PRESETS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'embed-preset-btn';
+      btn.textContent = `${p.icon} ${p.name}`;
+      btn.addEventListener('click', () => {
+        createGroupRole(conv.id, p.name, p.color, p.icon);
+      });
+      presetBar.appendChild(btn);
+    }
+
+    // Icon picker
+    const iconWrap = $('role-icon-picker');
+    iconWrap.innerHTML = '';
+    for (const ic of ROLE_ICONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `role-icon-btn${state.draftRoleIcon === ic ? ' selected' : ''}`;
+      btn.textContent = ic;
+      btn.addEventListener('click', () => {
+        state.draftRoleIcon = ic;
+        renderRolesModal();
+      });
+      iconWrap.appendChild(btn);
+    }
+
+    // Color picker
+    const colorWrap = $('role-color-picker');
+    colorWrap.innerHTML = '';
+    for (const color of ROLE_COLORS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `color-swatch${state.draftRoleColor === color ? ' selected' : ''}`;
+      btn.style.background = color;
+      btn.addEventListener('click', () => {
+        state.draftRoleColor = color;
+        renderRolesModal();
+      });
+      colorWrap.appendChild(btn);
+    }
+
+    // Existing roles list
+    const roles = conv.roles || [];
+    const roleList = $('role-list');
+    roleList.innerHTML = '';
+    if (roles.length === 0) {
+      roleList.innerHTML = '<div class="conv-empty-hint">Chưa có Role nào. Bấm gợi ý phía trên hoặc tự tạo!</div>';
+    } else {
+      for (const r of roles) {
+        const chip = document.createElement('div');
+        chip.className = 'role-chip-item';
+        chip.appendChild(createRolePill(r));
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'role-del-btn';
+        delBtn.title = `Xóa role ${r.name}`;
+        delBtn.textContent = '×';
+        delBtn.addEventListener('click', async () => {
+          $('role-error').classList.add('hidden');
+          try {
+            const data = await api(`/api/conversations/${conv.id}/roles/${r.id}`, { method: 'DELETE' });
+            upsertConversation(data.conversation);
+            renderRolesModal();
+            renderInfoDrawer();
+            renderMessages();
+          } catch (err) {
+            $('role-error').textContent = err.message;
+            $('role-error').classList.remove('hidden');
+          }
+        });
+        chip.appendChild(delBtn);
+        roleList.appendChild(chip);
+      }
+    }
+
+    // Members assignment list
+    const mList = $('role-members-list');
+    mList.innerHTML = '';
+    for (const m of conv.members || []) {
+      const row = document.createElement('div');
+      row.className = 'role-member-assign-row';
+      const left = document.createElement('div');
+      left.className = 'drawer-member-info';
+      left.appendChild(
+        createAvatarEl(m.displayName, m.avatarColor, {
+          size: 'sm',
+          avatarUrl: m.avatarUrl || '',
+          avatarFrame: m.avatarFrame || 'none',
+        })
+      );
+      const name = document.createElement('strong');
+      name.textContent = m.nickname ? `${m.nickname} (${m.displayName})` : m.displayName;
+      left.appendChild(name);
+
+      const sel = document.createElement('select');
+      sel.className = 'role-select';
+      const noneOpt = document.createElement('option');
+      noneOpt.value = '';
+      noneOpt.textContent = '— Không có Role —';
+      sel.appendChild(noneOpt);
+      for (const r of roles) {
+        const opt = document.createElement('option');
+        opt.value = String(r.id);
+        opt.textContent = `${r.icon} ${r.name}`;
+        if (m.groupRole?.id === r.id) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener('change', async () => {
+        $('role-error').classList.add('hidden');
+        try {
+          const data = await api(`/api/conversations/${conv.id}/members/${m.id}/role`, {
+            method: 'PATCH',
+            body: { roleId: sel.value ? Number(sel.value) : null },
+          });
+          upsertConversation(data.conversation);
+          renderRolesModal();
+          renderInfoDrawer();
+          renderMessages();
+        } catch (err) {
+          $('role-error').textContent = err.message;
+          $('role-error').classList.remove('hidden');
+        }
+      });
+
+      row.appendChild(left);
+      row.appendChild(sel);
+      mList.appendChild(row);
+    }
+  }
+
+  async function createGroupRole(convId, name, color, icon) {
+    const errEl = $('role-error');
+    errEl.classList.add('hidden');
+    try {
+      const data = await api(`/api/conversations/${convId}/roles`, {
+        method: 'POST',
+        body: { name, color, icon },
+      });
+      upsertConversation(data.conversation);
+      $('role-name-input').value = '';
+      renderRolesModal();
+      showToast(`Đã tạo Role "${icon} ${name}"!`);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
   }
 
   function renderColorSwatches() {
@@ -3961,6 +4241,16 @@
       }
     });
 
+    // Create Group Role form
+    $('role-create-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const conv = getActiveConversation();
+      if (!conv || conv.type !== 'group') return;
+      const name = $('role-name-input').value.trim();
+      if (!name) return;
+      createGroupRole(conv.id, name, state.draftRoleColor, state.draftRoleIcon);
+    });
+
     // Confirm Delete Group
     $('confirm-delete-group-btn').addEventListener('click', async () => {
       const targetId = state.pendingDeleteGroupId;
@@ -4050,6 +4340,7 @@
         statusText: $('prof-status').value.trim(),
         avatarColor: state.selectedAvatarColor,
         avatarUrl: state.selectedAvatarUrl,
+        avatarFrame: state.selectedAvatarFrame,
       };
       const newPass = $('prof-new-pass').value;
       if (newPass) {
