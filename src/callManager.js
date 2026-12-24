@@ -150,6 +150,15 @@ class CallManager {
     }
     return results;
   }
+
+  forceEndCall(conversationId) {
+    const id = Number(conversationId);
+    const room = this.activeCalls.get(id);
+    if (!room) return { ended: false, participantSocketIds: [] };
+    const participantSocketIds = Array.from(room.participants.keys());
+    this.activeCalls.delete(id);
+    return { ended: true, participantSocketIds };
+  }
 }
 
 module.exports = { CallManager };

@@ -718,6 +718,43 @@ app.patch('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) =>
   }
 });
 
+async function deleteGroupConversation(conv, actorUser) {
+  const convId = Number(conv.id);
+  const memberIds = await getConversationMemberIds(convId);
+
+  const callEnd = callManager.forceEndCall(convId);
+  const streamEnd = activityManager.clearConversation(convId);
+
+  if (io) {
+    if (callEnd.ended) {
+      for (const sid of callEnd.participantSocketIds) {
+        const s = io.sockets.sockets.get(sid);
+        if (s) s.leave(`call:${convId}`);
+      }
+      io.to(`conv:${convId}`).emit('call:ended', { conversationId: convId, reason: 'ended' });
+      io.to(`conv:${convId}`).emit('call:state', { conversationId: convId, callSummary: null });
+    }
+    if (streamEnd.hadStream) {
+      io.to(`conv:${convId}`).emit('stream:ended', { conversationId: convId, reason: 'group-deleted' });
+      io.to(`conv:${convId}`).emit('stream:state', { conversationId: convId, stream: null });
+    }
+  }
+
+  await queryRun('DELETE FROM conversations WHERE id = ?', [convId]);
+
+  if (io) {
+    for (const uid of memberIds) {
+      removeUserSocketsFromRoom(uid, `conv:${convId}`);
+      io.to(`user:${uid}`).emit('conversation:deleted', {
+        conversationId: convId,
+        name: conv.name || '',
+        deletedBy: actorUser.displayName,
+        deletedById: actorUser.id,
+      });
+    }
+  }
+}
+
 // Admin: Delete a conversation/group
 app.delete('/api/admin/conversations/:id', requireAuth, requireAdmin, async (req, res) => {
   try {
@@ -726,18 +763,12 @@ app.delete('/api/admin/conversations/:id', requireAuth, requireAdmin, async (req
     if (!conv) {
       return res.status(404).json({ error: 'Không tìm thấy cuộc trò chuyện.' });
     }
-
-    const memberIds = await getConversationMemberIds(convId);
-    await queryRun('DELETE FROM conversations WHERE id = ?', [convId]);
-
-    if (io) {
-      for (const uid of memberIds) {
-        removeUserSocketsFromRoom(uid, `conv:${convId}`);
-        io.to(`user:${uid}`).emit('conversation:deleted', { conversationId: convId });
-      }
+    if (conv.type === 'group' && conv.name === 'Phòng Chung') {
+      return res.status(400).json({ error: 'Không thể xóa Phòng Chung mặc định.' });
     }
 
-    res.json({ ok: true });
+    await deleteGroupConversation(conv, req.user);
+    res.json({ ok: true, conversationId: convId });
   } catch (err) {
     console.error('Admin delete conv error:', err);
     res.status(500).json({ error: 'Không thể xóa nhóm chat.' });
@@ -911,6 +942,38 @@ app.patch('/api/conversations/:id', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('Rename group error:', err);
     res.status(500).json({ error: 'Không thể đổi tên nhóm.' });
+  }
+});
+
+// Delete Group (Group Owner or Admin, excluding default Phòng Chung)
+app.delete('/api/conversations/:id', requireAuth, async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    const conv = await queryGet('SELECT * FROM conversations WHERE id = ?', [convId]);
+    if (!conv) {
+      return res.status(404).json({ error: 'Không tìm thấy nhóm chat.' });
+    }
+    if (conv.type !== 'group') {
+      return res.status(400).json({ error: 'Chỉ hỗ trợ xóa nhóm chat.' });
+    }
+    if (conv.name === 'Phòng Chung') {
+      return res.status(400).json({ error: 'Không thể xóa Phòng Chung mặc định.' });
+    }
+
+    const membership = await queryGet(
+      'SELECT member_role FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+      [convId, req.user.id]
+    );
+    const canDelete = req.user.role === 'admin' || (membership && membership.member_role === 'owner');
+    if (!canDelete) {
+      return res.status(403).json({ error: 'Chỉ trưởng nhóm hoặc quản trị viên mới có quyền xóa nhóm.' });
+    }
+
+    await deleteGroupConversation(conv, req.user);
+    res.json({ ok: true, conversationId: convId });
+  } catch (err) {
+    console.error('Delete group error:', err);
+    res.status(500).json({ error: 'Không thể xóa nhóm chat.' });
   }
 });
 

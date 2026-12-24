@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tuhop-shell-v14';
+const CACHE_NAME = 'tuhop-shell-v15';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

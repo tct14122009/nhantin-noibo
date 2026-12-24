@@ -1415,6 +1415,25 @@ class ActivityManager {
     };
   }
 
+  clearConversation(conversationId) {
+    const convId = Number(conversationId);
+    this.stopWatch(convId);
+    this.closeCaro(convId);
+    this.closeChess(convId);
+    this.closeBoard(convId);
+    this.stopWebEmbed(convId);
+    this.closeWordChain(convId);
+    this.closeQuiz(convId);
+    const stream = this.liveStreams.get(convId);
+    if (stream) {
+      const hostSocketId = stream.hostSocketId;
+      const viewerSocketIds = Array.from(stream.viewers.keys());
+      this.liveStreams.delete(convId);
+      return { hadStream: true, hostSocketId, viewerSocketIds };
+    }
+    return { hadStream: false, hostSocketId: null, viewerSocketIds: [] };
+  }
+
   getRoomActivities(conversationId) {
     const convId = Number(conversationId);
     return {

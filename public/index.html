@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/css/style.css?v=14" />
+  <link rel="stylesheet" href="/css/style.css?v=15" />
 </head>
 <body>
   <!-- ========== AUTH VIEW ========== -->
@@ -620,6 +620,22 @@
       </form>
     </div>
 
+    <!-- Delete Group Confirmation Modal -->
+    <div id="modal-delete-group" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="modal-delete-group-title">
+      <div class="modal-header">
+        <h3 id="modal-delete-group-title">Xóa nhóm chat</h3>
+        <button type="button" class="icon-btn modal-close" aria-label="Đóng">×</button>
+      </div>
+      <div class="modal-body">
+        <p id="delete-group-desc" class="modal-desc"></p>
+        <div id="delete-group-error" class="form-error hidden"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline modal-close">Hủy</button>
+          <button type="button" id="confirm-delete-group-btn" class="btn btn-danger">🗑️ Xóa vĩnh viễn nhóm</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Lightbox Modal -->
     <div id="modal-lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
       <button type="button" class="lightbox-close modal-close" aria-label="Đóng ảnh">×</button>
@@ -1076,9 +1092,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/js/stickers.js?v=14"></script>
-  <script src="/js/call.js?v=14"></script>
-  <script src="/js/activities.js?v=14"></script>
-  <script src="/js/app.js?v=14"></script>
+  <script src="/js/stickers.js?v=15"></script>
+  <script src="/js/call.js?v=15"></script>
+  <script src="/js/activities.js?v=15"></script>
+  <script src="/js/app.js?v=15"></script>
 </body>
 </html>

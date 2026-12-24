@@ -53,6 +53,7 @@
     draftRoomWallpaper: '',
     draftRoomEffect: 'none',
     activeBgEffect: '',
+    pendingDeleteGroupId: null,
     drawerMediaTab: 'images',
     drawerMediaData: null,
     customStickers: [],
@@ -557,15 +558,23 @@
       updateDocumentTitle();
     });
 
-    socket.on('conversation:deleted', ({ conversationId }) => {
+    socket.on('conversation:deleted', ({ conversationId, name, deletedBy, deletedById }) => {
+      const targetConv = getConversationById(conversationId);
+      const groupName = name || targetConv?.name || '';
       state.conversations = state.conversations.filter((c) => c.id !== conversationId);
       if (state.activeConvId === conversationId) {
+        if (callManager?.isInCall(conversationId)) callManager.leaveCall();
         state.activeConvId = null;
         $('chat-active').classList.add('hidden');
         $('empty-state').classList.remove('hidden');
         $('info-drawer').classList.add('hidden');
         activityManager?.hidePanel();
-        showToast('Nhóm chat này đã bị quản trị viên xóa.');
+      }
+      if (deletedById && deletedById === state.user?.id) {
+        showToast(groupName ? `Đã xóa vĩnh viễn nhóm "${groupName}".` : 'Đã xóa vĩnh viễn nhóm chat.');
+      } else {
+        const who = deletedBy || 'trưởng nhóm';
+        showToast(groupName ? `Nhóm "${groupName}" đã bị ${who} xóa.` : `Nhóm chat này đã bị ${who} xóa.`);
       }
       renderConversations();
       updateDocumentTitle();
@@ -2799,19 +2808,13 @@
       });
       actions.appendChild(leaveBtn);
 
-      if (state.user.role === 'admin' && conv.name !== 'Phòng Chung') {
+      if (canManage && conv.name !== 'Phòng Chung') {
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
+        delBtn.id = 'drawer-delete-group-btn';
         delBtn.className = 'btn btn-danger';
-        delBtn.textContent = 'Xóa nhóm (Admin)';
-        delBtn.addEventListener('click', async () => {
-          if (!confirm(`Xóa vĩnh viễn nhóm "${conv.name}" và toàn bộ tin nhắn?`)) return;
-          try {
-            await api(`/api/admin/conversations/${conv.id}`, { method: 'DELETE' });
-          } catch (err) {
-            showToast(err.message, true);
-          }
-        });
+        delBtn.textContent = '🗑️ Xóa nhóm';
+        delBtn.addEventListener('click', () => openDeleteGroupModal(conv));
         actions.appendChild(delBtn);
       }
 
@@ -3248,6 +3251,15 @@
       });
       wrap.appendChild(btn);
     }
+  }
+
+  function openDeleteGroupModal(conv) {
+    if (!conv) return;
+    state.pendingDeleteGroupId = conv.id;
+    $('delete-group-desc').textContent = `Bạn có chắc chắn muốn xóa vĩnh viễn nhóm "${conv.name}"? Toàn bộ tin nhắn, bình chọn, ảnh và tệp trong nhóm này sẽ bị xóa khỏi hệ thống và không thể khôi phục.`;
+    $('delete-group-error').classList.add('hidden');
+    $('confirm-delete-group-btn').disabled = false;
+    openModal('modal-delete-group');
   }
 
   function openRoomThemeModal() {
@@ -3902,6 +3914,38 @@
       } catch (err) {
         errEl.textContent = err.message;
         errEl.classList.remove('hidden');
+      }
+    });
+
+    // Confirm Delete Group
+    $('confirm-delete-group-btn').addEventListener('click', async () => {
+      const targetId = state.pendingDeleteGroupId;
+      if (!targetId) return;
+      const btn = $('confirm-delete-group-btn');
+      const errEl = $('delete-group-error');
+      errEl.classList.add('hidden');
+      btn.disabled = true;
+      try {
+        await api(`/api/conversations/${targetId}`, { method: 'DELETE' });
+        state.pendingDeleteGroupId = null;
+        closeAllModals();
+        if (state.conversations.some((c) => c.id === targetId)) {
+          state.conversations = state.conversations.filter((c) => c.id !== targetId);
+          if (state.activeConvId === targetId) {
+            state.activeConvId = null;
+            $('chat-active').classList.add('hidden');
+            $('empty-state').classList.remove('hidden');
+            $('info-drawer').classList.add('hidden');
+            activityManager?.hidePanel();
+          }
+          renderConversations();
+          updateDocumentTitle();
+        }
+      } catch (err) {
+        errEl.textContent = err.message || 'Không thể xóa nhóm chat.';
+        errEl.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
       }
     });
 

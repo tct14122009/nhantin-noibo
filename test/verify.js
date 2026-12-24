@@ -1219,6 +1219,63 @@ async function run() {
     assert.equal(okEffect.data.conversation.bgEffect, 'sakura');
     await effectEvP;
 
+    // 10q-2. Delete Group (Owner & Admin allowed; non-owner 403; Phòng Chung & DM 400)
+    const bobGrp = await apiJson(baseUrl, '/api/conversations/group', {
+      method: 'POST',
+      token: t2,
+      body: { name: 'Nhóm Của Bob', memberIds: [r1.data.user.id, r3.data.user.id] },
+    });
+    assert.equal(bobGrp.status, 201);
+    const bobGrpId = bobGrp.data.conversation.id;
+
+    // Non-owner regular member (charlie) rejected
+    const badDelNonOwner = await apiJson(baseUrl, `/api/conversations/${bobGrpId}`, {
+      method: 'DELETE',
+      token: t3,
+    });
+    assert.equal(badDelNonOwner.status, 403);
+
+    // Default Phòng Chung rejected
+    const badDelGeneral = await apiJson(baseUrl, `/api/conversations/${general.id}`, {
+      method: 'DELETE',
+      token: t1,
+    });
+    assert.equal(badDelGeneral.status, 400);
+
+    // DM rejected
+    const badDelDm = await apiJson(baseUrl, `/api/conversations/${dmId}`, {
+      method: 'DELETE',
+      token: t1,
+    });
+    assert.equal(badDelDm.status, 400);
+
+    // Owner (bob) deletes own group -> all members get conversation:deleted
+    const grpDelP1 = waitForEvent(
+      s1,
+      'conversation:deleted',
+      4000,
+      (e) => e.conversationId === bobGrpId && e.deletedBy === 'Bob'
+    );
+    const grpDelP3 = waitForEvent(
+      s3,
+      'conversation:deleted',
+      4000,
+      (e) => e.conversationId === bobGrpId && e.name === 'Nhóm Của Bob'
+    );
+    const okDelGrp = await apiJson(baseUrl, `/api/conversations/${bobGrpId}`, {
+      method: 'DELETE',
+      token: t2,
+    });
+    assert.equal(okDelGrp.status, 200);
+    await Promise.all([grpDelP1, grpDelP3]);
+
+    // Deleting again returns 404
+    const reDel = await apiJson(baseUrl, `/api/conversations/${bobGrpId}`, {
+      method: 'DELETE',
+      token: t2,
+    });
+    assert.equal(reDel.status, 404);
+
     // 11. Legacy DB auto-migration test (in a subprocess against an old schema DB)
     const legacyDbPath = path.join(tmpDir, 'legacy.db');
     const { DatabaseSync } = require('node:sqlite');
