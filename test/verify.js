@@ -1368,6 +1368,164 @@ async function run() {
     const bobMemberAfter = delRole.data.conversation.members.find((m) => m.id === r2.data.user.id);
     assert.equal(bobMemberAfter.groupRole, null);
 
+    // 10q-4. Clear Message History (scope: 'me' watermark & scope: 'all' wipe)
+    const badClearAll = await apiJson(baseUrl, `/api/conversations/${grpId}/messages`, {
+      method: 'DELETE',
+      token: t2,
+      body: { scope: 'all' },
+    });
+    assert.equal(badClearAll.status, 403);
+
+    const beforeMeAck = await new Promise((resolve) =>
+      s1.emit('message:send', { conversationId: grpId, msgType: 'text', content: 'Before clear me' }, resolve)
+    );
+    assert.equal(beforeMeAck.ok, true);
+
+    const clearedMeEv = waitForEvent(
+      s2,
+      'conversation:cleared',
+      4000,
+      (e) => e.conversationId === grpId && e.scope === 'me'
+    );
+    const clearMeRes = await apiJson(baseUrl, `/api/conversations/${grpId}/messages`, {
+      method: 'DELETE',
+      token: t2,
+      body: { scope: 'me' },
+    });
+    assert.equal(clearMeRes.status, 200);
+    await clearedMeEv;
+
+    const bobMsgsAfterMe = await apiJson(baseUrl, `/api/conversations/${grpId}/messages`, { token: t2 });
+    assert.equal(bobMsgsAfterMe.data.messages.length, 0);
+    const aliceMsgsAfterBobClear = await apiJson(baseUrl, `/api/conversations/${grpId}/messages`, { token: t1 });
+    assert.ok(aliceMsgsAfterBobClear.data.messages.some((m) => m.content === 'Before clear me'));
+
+    const afterMeAck = await new Promise((resolve) =>
+      s1.emit('message:send', { conversationId: grpId, msgType: 'text', content: 'After clear me' }, resolve)
+    );
+    assert.equal(afterMeAck.ok, true);
+    const bobMsgsNew = await apiJson(baseUrl, `/api/conversations/${grpId}/messages`, { token: t2 });
+    assert.equal(bobMsgsNew.data.messages.length, 1);
+    assert.equal(bobMsgsNew.data.messages[0].content, 'After clear me');
+
+    // Owner/Admin clears for everyone
+    const clearedAllP1 = waitForEvent(
+      s1,
+      'conversation:cleared',
+      4000,
+      (e) => e.conversationId === grpId && e.scope === 'all'
+    );
+    const clearedAllP2 = waitForEvent(
+      s2,
+      'conversation:cleared',
+      4000,
+      (e) => e.conversationId === grpId && e.scope === 'all'
+    );
+    const clearAllGrp = await apiJson(baseUrl, `/api/conversations/${grpId}/messages`, {
+      method: 'DELETE',
+      token: t1,
+      body: { scope: 'all' },
+    });
+    assert.equal(clearAllGrp.status, 200);
+    await Promise.all([clearedAllP1, clearedAllP2]);
+
+    const aliceEmpty = await apiJson(baseUrl, `/api/conversations/${grpId}/messages`, { token: t1 });
+    const bobEmpty = await apiJson(baseUrl, `/api/conversations/${grpId}/messages`, { token: t2 });
+    assert.equal(aliceEmpty.data.messages.length, 0);
+    assert.equal(bobEmpty.data.messages.length, 0);
+
+    // DM: either party can clear for everyone
+    await new Promise((resolve) =>
+      s2.emit('message:send', { conversationId: dmId, msgType: 'text', content: 'DM secret' }, resolve)
+    );
+    const dmClearAll = await apiJson(baseUrl, `/api/conversations/${dmId}/messages`, {
+      method: 'DELETE',
+      token: t2,
+      body: { scope: 'all' },
+    });
+    assert.equal(dmClearAll.status, 200);
+    const dmMsgsAfter = await apiJson(baseUrl, `/api/conversations/${dmId}/messages`, { token: t1 });
+    assert.equal(dmMsgsAfter.data.messages.length, 0);
+
+    // 10q-5. Remove Friend & Restore Friend
+    const badSelfUnfriend = await apiJson(baseUrl, `/api/friends/${r1.data.user.id}`, {
+      method: 'DELETE',
+      token: t1,
+    });
+    assert.equal(badSelfUnfriend.status, 400);
+
+    const unfriendEv1 = waitForEvent(
+      s1,
+      'conversation:deleted',
+      4000,
+      (e) => e.conversationId === dmId && e.reason === 'unfriended'
+    );
+    const unfriendEv2 = waitForEvent(
+      s2,
+      'conversation:deleted',
+      4000,
+      (e) => e.conversationId === dmId && e.reason === 'unfriended'
+    );
+    const unfriendRes = await apiJson(baseUrl, `/api/friends/${r2.data.user.id}`, {
+      method: 'DELETE',
+      token: t1,
+    });
+    assert.equal(unfriendRes.status, 200);
+    assert.equal(unfriendRes.data.removedConversationId, dmId);
+    await Promise.all([unfriendEv1, unfriendEv2]);
+
+    const usersAfterUnfriend = await apiJson(baseUrl, '/api/users', { token: t1 });
+    assert.ok(!usersAfterUnfriend.data.users.some((u) => u.id === r2.data.user.id));
+    assert.ok(usersAfterUnfriend.data.hiddenUsers.some((u) => u.id === r2.data.user.id));
+
+    const restoreFriend = await apiJson(baseUrl, `/api/friends/${r2.data.user.id}/hidden`, {
+      method: 'DELETE',
+      token: t1,
+    });
+    assert.equal(restoreFriend.status, 200);
+    const usersAfterRestore = await apiJson(baseUrl, '/api/users', { token: t1 });
+    assert.ok(usersAfterRestore.data.users.some((u) => u.id === r2.data.user.id));
+    assert.ok(!usersAfterRestore.data.hiddenUsers.some((u) => u.id === r2.data.user.id));
+
+    // 10q-6. Admin Delete User
+    const regTemp = await apiJson(baseUrl, '/api/auth/register', {
+      method: 'POST',
+      body: { username: 'tempdel', displayName: 'Temp Delete', password: 'password123' },
+    });
+    assert.equal(regTemp.status, 201);
+    const tempUserId = regTemp.data.user.id;
+    const tempToken = regTemp.data.token;
+
+    const tempDm = await apiJson(baseUrl, '/api/conversations/dm', {
+      method: 'POST',
+      token: tempToken,
+      body: { targetUserId: r1.data.user.id },
+    });
+    assert.equal(tempDm.status, 201);
+
+    const badAdminDel = await apiJson(baseUrl, `/api/admin/users/${tempUserId}`, {
+      method: 'DELETE',
+      token: t2,
+    });
+    assert.equal(badAdminDel.status, 403);
+
+    const badSelfDel = await apiJson(baseUrl, `/api/admin/users/${r1.data.user.id}`, {
+      method: 'DELETE',
+      token: t1,
+    });
+    assert.equal(badSelfDel.status, 400);
+
+    const okAdminDel = await apiJson(baseUrl, `/api/admin/users/${tempUserId}`, {
+      method: 'DELETE',
+      token: t1,
+    });
+    assert.equal(okAdminDel.status, 200);
+
+    const tempMe = await apiJson(baseUrl, '/api/auth/me', { token: tempToken });
+    assert.equal(tempMe.status, 401);
+    const adminUsersList = await apiJson(baseUrl, '/api/admin/users', { token: t1 });
+    assert.ok(!adminUsersList.data.users.some((u) => u.id === tempUserId));
+
     // 11. Legacy DB auto-migration test (in a subprocess against an old schema DB)
     const legacyDbPath = path.join(tmpDir, 'legacy.db');
     const { DatabaseSync } = require('node:sqlite');
@@ -1395,7 +1553,8 @@ async function run() {
           await queryRun("INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (1, 1, '', 'audio')");
           await queryRun("UPDATE users SET avatar_url = '/uploads/a.png', avatar_frame = 'fire' WHERE id = 1");
           await queryRun("INSERT INTO group_roles (conversation_id, name, color, icon, created_by) VALUES (1, 'VIP', '#D97706', '👑', 1)");
-          await queryRun("UPDATE conversation_members SET nickname = 'Boss', role_id = 1 WHERE conversation_id = 1 AND user_id = 1");
+          await queryRun("UPDATE conversation_members SET nickname = 'Boss', role_id = 1, cleared_before_message_id = 0 WHERE conversation_id = 1 AND user_id = 1");
+          await queryRun("INSERT INTO hidden_friends (user_id, target_user_id, created_at) VALUES (1, 1, '2026-01-01 00:00:00') ON CONFLICT DO NOTHING");
           await queryRun("UPDATE conversations SET avatar_url = '/uploads/grp.png', theme_id = 'ocean', wallpaper_url = 'pattern:dots', bg_effect = 'aurora' WHERE id = 1");
           await queryRun("INSERT INTO messages (conversation_id, sender_id, content, msg_type, ttl_seconds, is_expired) VALUES (1, 1, '', 'text', 10, 1)");
           await closeDb();
@@ -1417,6 +1576,7 @@ async function run() {
       assert.ok(!/COLLATE NOCASE/i.test(src), `${label} must not use COLLATE NOCASE`);
       assert.ok(!/ORDER BY rowid/i.test(src), `${label} must not use ORDER BY rowid`);
       assert.ok(!/MAX\(last_read_message_id,/i.test(src), `${label} must not use scalar MAX(a, b)`);
+      assert.ok(!/MAX\(cleared_before_message_id,/i.test(src), `${label} must not use scalar MAX(a, b)`);
       assert.ok(!/datetime\('now'\)/i.test(src), `${label} must not use datetime('now') at runtime`);
     }
 

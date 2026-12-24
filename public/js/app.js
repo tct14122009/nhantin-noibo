@@ -112,6 +112,7 @@
     token: loadSavedToken(),
     user: null,
     users: [],
+    hiddenUsers: [],
     conversations: [],
     activeConvId: null,
     messages: [],
@@ -125,6 +126,8 @@
     draftRoomEffect: 'none',
     activeBgEffect: '',
     pendingDeleteGroupId: null,
+    pendingClearConvId: null,
+    pendingRemoveFriend: null,
     drawerMediaTab: 'images',
     drawerMediaData: null,
     customStickers: [],
@@ -517,6 +520,7 @@
   async function loadUsers() {
     const data = await api('/api/users');
     state.users = data.users || [];
+    state.hiddenUsers = data.hiddenUsers || [];
     for (const u of state.users) {
       if (u.online) state.onlineUserIds.add(u.id);
     }
@@ -588,6 +592,16 @@
     });
 
     socket.on('user:updated', (u) => {
+      if (u && u.deleted) {
+        state.users = state.users.filter((x) => x.id !== u.id);
+        state.hiddenUsers = state.hiddenUsers.filter((x) => x.id !== u.id);
+        state.onlineUserIds.delete(u.id);
+        updateOnlineSummary();
+        renderConversations();
+        renderChatHeader();
+        if (!$('info-drawer').classList.contains('hidden')) renderInfoDrawer();
+        return;
+      }
       const idx = state.users.findIndex((x) => x.id === u.id);
       if (idx >= 0) state.users[idx] = { ...state.users[idx], ...u };
       if (u.id === state.user?.id) {
@@ -646,7 +660,28 @@
       updateDocumentTitle();
     });
 
-    socket.on('conversation:deleted', ({ conversationId, name, deletedBy, deletedById }) => {
+    socket.on('conversation:cleared', ({ conversationId, scope, clearedBy, clearedById }) => {
+      if (conversationId === state.activeConvId) {
+        state.messages = [];
+        state.hasMoreMessages = false;
+        state.replyTo = null;
+        state.editingMessageId = null;
+        state.drawerMediaData = { images: [], files: [], links: [] };
+        $('reply-preview')?.classList.add('hidden');
+        renderMessages();
+        renderPinnedBar();
+        if (!$('info-drawer').classList.contains('hidden')) renderDrawerMediaBox();
+      }
+      if (scope === 'me') {
+        showToast('Đã xóa lịch sử tin nhắn phía bạn.');
+      } else if (clearedById && clearedById === state.user?.id) {
+        showToast('Đã xóa toàn bộ lịch sử tin nhắn cho mọi người.');
+      } else {
+        showToast(`${clearedBy || 'Thành viên'} đã xóa lịch sử cuộc trò chuyện.`);
+      }
+    });
+
+    socket.on('conversation:deleted', ({ conversationId, name, deletedBy, deletedById, reason }) => {
       const targetConv = getConversationById(conversationId);
       const groupName = name || targetConv?.name || '';
       state.conversations = state.conversations.filter((c) => c.id !== conversationId);
@@ -658,7 +693,17 @@
         $('info-drawer').classList.add('hidden');
         activityManager?.hidePanel();
       }
-      if (deletedById && deletedById === state.user?.id) {
+      if (reason === 'unfriended') {
+        if (deletedById && deletedById === state.user?.id) {
+          showToast('Đã xóa bạn bè và đoạn chat riêng.');
+        } else {
+          showToast(`${deletedBy || 'Người dùng'} đã xóa bạn bè và đoạn chat riêng.`);
+        }
+        loadUsers().catch(() => {});
+      } else if (reason === 'user-deleted') {
+        showToast('Tài khoản người dùng đã bị quản trị viên xóa.');
+        loadUsers().catch(() => {});
+      } else if (deletedById && deletedById === state.user?.id) {
         showToast(groupName ? `Đã xóa vĩnh viễn nhóm "${groupName}".` : 'Đã xóa vĩnh viễn nhóm chat.');
       } else {
         const who = deletedBy || 'trưởng nhóm';
@@ -2906,13 +2951,28 @@
     body.appendChild(mediaBox);
     renderDrawerMediaBox();
 
-    if (!isDm) {
-      const actions = document.createElement('div');
-      actions.style.display = 'flex';
-      actions.style.flexDirection = 'column';
-      actions.style.gap = '8px';
-      actions.style.marginTop = 'auto';
+    const actions = document.createElement('div');
+    actions.className = 'drawer-bottom-actions';
 
+    const clearHistoryBtn = document.createElement('button');
+    clearHistoryBtn.type = 'button';
+    clearHistoryBtn.id = 'drawer-clear-history-btn';
+    clearHistoryBtn.className = 'btn btn-outline';
+    clearHistoryBtn.textContent = '🧹 Xóa lịch sử tin nhắn';
+    clearHistoryBtn.addEventListener('click', () => openClearHistoryModal(conv));
+    actions.appendChild(clearHistoryBtn);
+
+    if (isDm && conv.otherUser && conv.otherUser.id !== state.user.id) {
+      const removeFriendBtn = document.createElement('button');
+      removeFriendBtn.type = 'button';
+      removeFriendBtn.id = 'drawer-remove-friend-btn';
+      removeFriendBtn.className = 'btn btn-danger';
+      removeFriendBtn.textContent = '🚫 Xóa bạn bè';
+      removeFriendBtn.addEventListener('click', () => openRemoveFriendModal(conv.otherUser));
+      actions.appendChild(removeFriendBtn);
+    }
+
+    if (!isDm) {
       const leaveBtn = document.createElement('button');
       leaveBtn.type = 'button';
       leaveBtn.className = 'btn btn-outline';
@@ -2936,9 +2996,9 @@
         delBtn.addEventListener('click', () => openDeleteGroupModal(conv));
         actions.appendChild(delBtn);
       }
-
-      body.appendChild(actions);
     }
+
+    body.appendChild(actions);
   }
 
   async function loadDrawerMedia(convId) {
@@ -3110,48 +3170,115 @@
         (!query || u.displayName.toLowerCase().includes(query) || u.username.toLowerCase().includes(query))
     );
     if (friends.length === 0) {
-      list.innerHTML = '<div class="conv-empty-hint">Chưa có bạn bè khác đăng ký. Hãy gửi đường dẫn cho hội bạn nhé!</div>';
-      return;
+      list.innerHTML = '<div class="conv-empty-hint">Chưa có bạn bè khác phù hợp. Hãy gửi đường dẫn cho hội bạn nhé!</div>';
+    } else {
+      for (const u of friends) {
+        const row = document.createElement('div');
+        row.className = 'picker-item-row';
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'picker-item';
+        const left = document.createElement('div');
+        left.className = 'picker-left';
+        const online = state.onlineUserIds.has(u.id);
+        left.appendChild(
+          createAvatarEl(u.displayName, u.avatarColor, {
+            size: 'sm',
+            showDot: true,
+            online,
+            avatarUrl: u.avatarUrl || '',
+            avatarFrame: u.avatarFrame || 'none',
+          })
+        );
+        const txt = document.createElement('div');
+        const strong = document.createElement('strong');
+        strong.textContent = u.displayName;
+        const small = document.createElement('small');
+        small.textContent = `@${u.username} · ${online ? 'Đang online' : 'Ngoại tuyến'}`;
+        txt.appendChild(strong);
+        txt.appendChild(small);
+        left.appendChild(txt);
+        btn.appendChild(left);
+        btn.addEventListener('click', async () => {
+          try {
+            const data = await api('/api/conversations/dm', {
+              method: 'POST',
+              body: { targetUserId: u.id },
+            });
+            upsertConversation(data.conversation);
+            closeAllModals();
+            selectConversation(data.conversation.id);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'picker-remove-btn';
+        rmBtn.title = `Xóa bạn bè ${u.displayName}`;
+        rmBtn.setAttribute('aria-label', `Xóa bạn bè ${u.displayName}`);
+        rmBtn.textContent = '×';
+        rmBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openRemoveFriendModal(u);
+        });
+
+        row.appendChild(btn);
+        row.appendChild(rmBtn);
+        list.appendChild(row);
+      }
     }
-    for (const u of friends) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'picker-item';
-      const left = document.createElement('div');
-      left.className = 'picker-left';
-      const online = state.onlineUserIds.has(u.id);
-      left.appendChild(
-        createAvatarEl(u.displayName, u.avatarColor, {
-          size: 'sm',
-          showDot: true,
-          online,
-          avatarUrl: u.avatarUrl || '',
-          avatarFrame: u.avatarFrame || 'none',
-        })
+
+    const hiddenWrap = $('hidden-friends-wrap');
+    const hiddenList = $('hidden-friends-list');
+    if (hiddenWrap && hiddenList) {
+      hiddenList.innerHTML = '';
+      const hiddenMatches = (state.hiddenUsers || []).filter(
+        (u) => !query || u.displayName.toLowerCase().includes(query) || u.username.toLowerCase().includes(query)
       );
-      const txt = document.createElement('div');
-      const strong = document.createElement('strong');
-      strong.textContent = u.displayName;
-      const small = document.createElement('small');
-      small.textContent = `@${u.username} · ${online ? 'Đang online' : 'Ngoại tuyến'}`;
-      txt.appendChild(strong);
-      txt.appendChild(small);
-      left.appendChild(txt);
-      btn.appendChild(left);
-      btn.addEventListener('click', async () => {
-        try {
-          const data = await api('/api/conversations/dm', {
-            method: 'POST',
-            body: { targetUserId: u.id },
-          });
-          upsertConversation(data.conversation);
-          closeAllModals();
-          selectConversation(data.conversation.id);
-        } catch (err) {
-          showToast(err.message, true);
-        }
-      });
-      list.appendChild(btn);
+      hiddenWrap.classList.toggle('hidden', hiddenMatches.length === 0);
+      for (const u of hiddenMatches) {
+        const hRow = document.createElement('div');
+        hRow.className = 'hidden-friend-row';
+        const left = document.createElement('div');
+        left.className = 'picker-left';
+        left.appendChild(
+          createAvatarEl(u.displayName, u.avatarColor, {
+            size: 'sm',
+            avatarUrl: u.avatarUrl || '',
+            avatarFrame: u.avatarFrame || 'none',
+          })
+        );
+        const txt = document.createElement('div');
+        const strong = document.createElement('strong');
+        strong.textContent = u.displayName;
+        const small = document.createElement('small');
+        small.textContent = `@${u.username}`;
+        txt.appendChild(strong);
+        txt.appendChild(small);
+        left.appendChild(txt);
+
+        const restoreBtn = document.createElement('button');
+        restoreBtn.type = 'button';
+        restoreBtn.className = 'btn btn-soft btn-sm';
+        restoreBtn.textContent = '+ Kết bạn lại';
+        restoreBtn.addEventListener('click', async () => {
+          try {
+            await api(`/api/friends/${u.id}/hidden`, { method: 'DELETE' });
+            await loadUsers();
+            renderDmPicker($('dm-user-search').value);
+            showToast(`Đã kết bạn lại với ${u.displayName}.`);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+
+        hRow.appendChild(left);
+        hRow.appendChild(restoreBtn);
+        hiddenList.appendChild(hRow);
+      }
     }
   }
 
@@ -3320,6 +3447,25 @@
         acts.appendChild(roleBtn);
         acts.appendChild(lockBtn);
         acts.appendChild(resetBtn);
+
+        if (u.id !== state.user?.id) {
+          const delUserBtn = document.createElement('button');
+          delUserBtn.type = 'button';
+          delUserBtn.className = 'btn btn-danger btn-sm';
+          delUserBtn.textContent = 'Xóa TK';
+          delUserBtn.addEventListener('click', async () => {
+            if (!confirm(`Xóa vĩnh viễn tài khoản @${u.username} (${u.displayName})? Toàn bộ tin nhắn và đoạn chat 1-1 của người này sẽ bị xóa.`)) return;
+            try {
+              await api(`/api/admin/users/${u.id}`, { method: 'DELETE' });
+              showToast(`Đã xóa tài khoản @${u.username}.`);
+              await Promise.all([refreshAdminUsers(), loadUsers()]);
+            } catch (err) {
+              showAdminError(err.message);
+            }
+          });
+          acts.appendChild(delUserBtn);
+        }
+
         row.appendChild(meta);
         row.appendChild(acts);
         wrap.appendChild(row);
@@ -3584,6 +3730,30 @@
     $('delete-group-error').classList.add('hidden');
     $('confirm-delete-group-btn').disabled = false;
     openModal('modal-delete-group');
+  }
+
+  function openClearHistoryModal(conv) {
+    if (!conv) return;
+    state.pendingClearConvId = conv.id;
+    const isDm = conv.type === 'dm';
+    const canClearAll = isDm || state.user?.role === 'admin' || conv.myMemberRole === 'owner';
+    $('clear-history-desc').textContent = canClearAll
+      ? `Chọn phạm vi xóa lịch sử tin nhắn của "${conv.name}". "Xóa phía tôi" chỉ ẩn tin cũ với riêng bạn; "Xóa cho mọi người" sẽ xóa vĩnh viễn toàn bộ tin nhắn và tệp đính kèm của phòng này.`
+      : `Chỉ có bạn mới bị ẩn các tin nhắn cũ trong nhóm "${conv.name}". Tin nhắn mới gửi sau này vẫn hiển thị bình thường.`;
+    $('clear-history-error').classList.add('hidden');
+    $('clear-history-me-btn').disabled = false;
+    $('clear-history-all-btn').disabled = false;
+    $('clear-history-all-btn').classList.toggle('hidden', !canClearAll);
+    openModal('modal-clear-history');
+  }
+
+  function openRemoveFriendModal(user) {
+    if (!user) return;
+    state.pendingRemoveFriend = user;
+    $('remove-friend-desc').textContent = `Bạn có chắc muốn xóa bạn bè với ${user.displayName} (@${user.username})? Đoạn chat 1-1 giữa hai người (nếu có) sẽ bị xóa và người này sẽ chuyển vào mục "Bạn bè đã xóa". Bạn vẫn có thể kết bạn lại sau.`;
+    $('remove-friend-error').classList.add('hidden');
+    $('confirm-remove-friend-btn').disabled = false;
+    openModal('modal-remove-friend');
   }
 
   function openRoomThemeModal() {
@@ -4277,6 +4447,64 @@
         }
       } catch (err) {
         errEl.textContent = err.message || 'Không thể xóa nhóm chat.';
+        errEl.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // Clear Chat History handlers
+    const runClearHistory = async (scope) => {
+      const targetId = state.pendingClearConvId;
+      if (!targetId) return;
+      const meBtn = $('clear-history-me-btn');
+      const allBtn = $('clear-history-all-btn');
+      const errEl = $('clear-history-error');
+      errEl.classList.add('hidden');
+      meBtn.disabled = true;
+      allBtn.disabled = true;
+      try {
+        await api(`/api/conversations/${targetId}/messages`, {
+          method: 'DELETE',
+          body: { scope },
+        });
+        state.pendingClearConvId = null;
+        closeAllModals();
+        if (targetId === state.activeConvId) {
+          state.messages = [];
+          state.hasMoreMessages = false;
+          state.drawerMediaData = { images: [], files: [], links: [] };
+          renderMessages();
+          renderPinnedBar();
+          if (!$('info-drawer').classList.contains('hidden')) renderDrawerMediaBox();
+        }
+      } catch (err) {
+        errEl.textContent = err.message || 'Không thể xóa lịch sử tin nhắn.';
+        errEl.classList.remove('hidden');
+      } finally {
+        meBtn.disabled = false;
+        allBtn.disabled = false;
+      }
+    };
+    $('clear-history-me-btn').addEventListener('click', () => runClearHistory('me'));
+    $('clear-history-all-btn').addEventListener('click', () => runClearHistory('all'));
+
+    // Confirm Remove Friend
+    $('confirm-remove-friend-btn').addEventListener('click', async () => {
+      const target = state.pendingRemoveFriend;
+      if (!target) return;
+      const btn = $('confirm-remove-friend-btn');
+      const errEl = $('remove-friend-error');
+      errEl.classList.add('hidden');
+      btn.disabled = true;
+      try {
+        await api(`/api/friends/${target.id}`, { method: 'DELETE' });
+        state.pendingRemoveFriend = null;
+        await loadUsers();
+        closeAllModals();
+        renderConversations();
+      } catch (err) {
+        errEl.textContent = err.message || 'Không thể xóa bạn bè.';
         errEl.classList.remove('hidden');
       } finally {
         btn.disabled = false;

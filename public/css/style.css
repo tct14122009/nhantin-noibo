@@ -5026,4 +5026,83 @@ a:focus-visible {
   .role-select {
     max-width: none;
   }
+  .modal-footer-stack {
+    flex-direction: column-reverse;
+  }
+  .modal-footer-stack .btn {
+    width: 100%;
+  }
+}
+
+/* Clear History & Remove Friend UI */
+.picker-item-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.picker-item-row .picker-item {
+  flex: 1;
+  min-width: 0;
+}
+.picker-remove-btn {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 18px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.picker-remove-btn:hover {
+  background: var(--danger-tint);
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.hidden-friends-wrap {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hidden-friends-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.hidden-friends-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.hidden-friend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.drawer-bottom-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 8px;
+}
+.modal-footer-stack {
+  flex-wrap: wrap;
 }

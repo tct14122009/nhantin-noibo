@@ -99,8 +99,16 @@ async function initPostgres() {
       role_id INTEGER REFERENCES group_roles(id) ON DELETE SET NULL,
       nickname TEXT NOT NULL DEFAULT '',
       last_read_message_id INTEGER NOT NULL DEFAULT 0,
+      cleared_before_message_id INTEGER NOT NULL DEFAULT 0,
       joined_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
       PRIMARY KEY (conversation_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS hidden_friends (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      target_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      PRIMARY KEY (user_id, target_user_id)
     );
 
     CREATE TABLE IF NOT EXISTS messages (
@@ -181,6 +189,7 @@ async function initPostgres() {
     ALTER TABLE conversations ADD COLUMN IF NOT EXISTS bg_effect TEXT NOT NULL DEFAULT 'none';
     ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_frame TEXT NOT NULL DEFAULT 'none';
     ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS role_id INTEGER REFERENCES group_roles(id) ON DELETE SET NULL;
+    ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS cleared_before_message_id INTEGER NOT NULL DEFAULT 0;
   `);
 }
 
@@ -203,6 +212,9 @@ function runSqliteMigrations() {
   }
   if (!memberCols.has('role_id')) {
     sqliteDb.exec('ALTER TABLE conversation_members ADD COLUMN role_id INTEGER');
+  }
+  if (!memberCols.has('cleared_before_message_id')) {
+    sqliteDb.exec('ALTER TABLE conversation_members ADD COLUMN cleared_before_message_id INTEGER NOT NULL DEFAULT 0');
   }
 
   const convCols = getSqliteTableColumns('conversations');
@@ -323,6 +335,12 @@ function runSqliteMigrations() {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_group_roles_conv ON group_roles(conversation_id);
+    CREATE TABLE IF NOT EXISTS hidden_friends (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      target_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, target_user_id)
+    );
   `);
 }
 
@@ -379,8 +397,16 @@ function initSqlite() {
       role_id INTEGER REFERENCES group_roles(id) ON DELETE SET NULL,
       nickname TEXT NOT NULL DEFAULT '',
       last_read_message_id INTEGER NOT NULL DEFAULT 0,
+      cleared_before_message_id INTEGER NOT NULL DEFAULT 0,
       joined_at TEXT NOT NULL DEFAULT (datetime('now')),
       PRIMARY KEY (conversation_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS hidden_friends (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      target_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, target_user_id)
     );
 
     CREATE TABLE IF NOT EXISTS messages (
@@ -778,13 +804,37 @@ async function formatMessage(msgRow) {
   };
 }
 
-async function getPinnedMessages(conversationId) {
+async function getMemberClearedBeforeId(conversationId, userId) {
+  const row = await queryGet(
+    'SELECT cleared_before_message_id FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+    [Number(conversationId), Number(userId)]
+  );
+  return Number(row?.cleared_before_message_id || 0);
+}
+
+async function cleanupOrphanStoredFile(fileUrl) {
+  if (!fileUrl || !String(fileUrl).startsWith('/uploads/')) return false;
+  const url = String(fileUrl);
+  const inUseMsg = await queryGet('SELECT 1 AS ok FROM messages WHERE file_url = ? LIMIT 1', [url]);
+  const inUseAvatar = await queryGet('SELECT 1 AS ok FROM users WHERE avatar_url = ? LIMIT 1', [url]);
+  const inUseWallpaper = await queryGet('SELECT 1 AS ok FROM conversations WHERE wallpaper_url = ? LIMIT 1', [url]);
+  const inUseGroupAvatar = await queryGet('SELECT 1 AS ok FROM conversations WHERE avatar_url = ? LIMIT 1', [url]);
+  const inUseSticker = await queryGet('SELECT 1 AS ok FROM custom_stickers WHERE image_url = ? LIMIT 1', [url]);
+  if (!inUseMsg && !inUseAvatar && !inUseWallpaper && !inUseGroupAvatar && !inUseSticker) {
+    const fname = path.basename(url);
+    await queryRun('DELETE FROM stored_files WHERE filename = ?', [fname]);
+    return true;
+  }
+  return false;
+}
+
+async function getPinnedMessages(conversationId, minMessageId = 0) {
   const rows = await queryAll(
     `SELECT * FROM messages
-     WHERE conversation_id = ? AND is_pinned = 1 AND is_deleted = 0
+     WHERE conversation_id = ? AND id > ? AND is_pinned = 1 AND is_deleted = 0
      ORDER BY pinned_at DESC, id DESC
      LIMIT 20`,
-    [Number(conversationId)]
+    [Number(conversationId), Number(minMessageId || 0)]
   );
   return Promise.all(rows.map(formatMessage));
 }
@@ -800,7 +850,7 @@ async function getConversationDetail(conversationId, viewerUserId) {
 
   const memberRows = await queryAll(
     `SELECT u.id, u.username, u.display_name, u.role, u.avatar_color, u.avatar_url, u.avatar_frame, u.status_text, u.is_active,
-            cm.member_role, cm.role_id, cm.nickname, cm.last_read_message_id, cm.joined_at
+            cm.member_role, cm.role_id, cm.nickname, cm.last_read_message_id, cm.cleared_before_message_id, cm.joined_at
      FROM conversation_members cm
      JOIN users u ON u.id = cm.user_id
      WHERE cm.conversation_id = ?
@@ -822,6 +872,7 @@ async function getConversationDetail(conversationId, viewerUserId) {
     isActive: Number(m.is_active) === 1,
     memberRole: m.member_role,
     lastReadMessageId: Number(m.last_read_message_id || 0),
+    clearedBeforeMessageId: Number(m.cleared_before_message_id || 0),
     joinedAt: m.joined_at,
   }));
 
@@ -829,16 +880,18 @@ async function getConversationDetail(conversationId, viewerUserId) {
   const otherUser =
     conv.type === 'dm' ? members.find((m) => m.id !== viewerId) || members[0] || null : null;
 
+  const clearedBeforeId = viewerMembership ? viewerMembership.clearedBeforeMessageId : 0;
   const lastMsgRow = await queryGet(
-    'SELECT * FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1',
-    [convId]
+    'SELECT * FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id DESC LIMIT 1',
+    [convId, clearedBeforeId]
   );
 
   const lastReadId = viewerMembership ? viewerMembership.lastReadMessageId : 0;
+  const unreadFloorId = Math.max(lastReadId, clearedBeforeId);
   const unreadRow = await queryGet(
     `SELECT COUNT(*) AS cnt FROM messages
      WHERE conversation_id = ? AND id > ? AND sender_id != ? AND msg_type != 'system'`,
-    [convId, lastReadId, viewerId]
+    [convId, unreadFloorId, viewerId]
   );
 
   return {
@@ -861,7 +914,7 @@ async function getConversationDetail(conversationId, viewerUserId) {
     roles,
     otherUser,
     lastMessage: await formatMessage(lastMsgRow),
-    pinnedMessages: await getPinnedMessages(convId),
+    pinnedMessages: await getPinnedMessages(convId, clearedBeforeId),
     unreadCount: Number(unreadRow?.cnt || 0),
     myMemberRole: viewerMembership ? viewerMembership.memberRole : null,
   };
@@ -912,17 +965,8 @@ async function purgeExpiredMessages() {
     await queryRun('DELETE FROM message_reactions WHERE message_id = ?', [id]);
 
     // Remove orphaned stored file if no avatar, wallpaper, sticker, or other message references it
-    if (r.file_url && r.file_url.startsWith('/uploads/')) {
-      const url = r.file_url;
-      const inUseMsg = await queryGet('SELECT 1 AS ok FROM messages WHERE file_url = ? LIMIT 1', [url]);
-      const inUseAvatar = await queryGet('SELECT 1 AS ok FROM users WHERE avatar_url = ? LIMIT 1', [url]);
-      const inUseWallpaper = await queryGet('SELECT 1 AS ok FROM conversations WHERE wallpaper_url = ? LIMIT 1', [url]);
-      const inUseGroupAvatar = await queryGet('SELECT 1 AS ok FROM conversations WHERE avatar_url = ? LIMIT 1', [url]);
-      const inUseSticker = await queryGet('SELECT 1 AS ok FROM custom_stickers WHERE image_url = ? LIMIT 1', [url]);
-      if (!inUseMsg && !inUseAvatar && !inUseWallpaper && !inUseGroupAvatar && !inUseSticker) {
-        const fname = path.basename(url);
-        await queryRun('DELETE FROM stored_files WHERE filename = ?', [fname]);
-      }
+    if (r.file_url) {
+      await cleanupOrphanStoredFile(r.file_url);
     }
   }
   return rows.map((r) => ({ id: Number(r.id), conversationId: Number(r.conversation_id) }));
@@ -969,6 +1013,8 @@ module.exports = {
   getMessageReactions,
   getPollByMessageId,
   getPinnedMessages,
+  getMemberClearedBeforeId,
+  cleanupOrphanStoredFile,
   getConversationDetail,
   getUserConversations,
   createSystemMessage,

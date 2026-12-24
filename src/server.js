@@ -30,6 +30,8 @@ const {
   getMessageReactions,
   getPollByMessageId,
   getPinnedMessages,
+  getMemberClearedBeforeId,
+  cleanupOrphanStoredFile,
   getConversationDetail,
   getUserConversations,
   createSystemMessage,
@@ -738,7 +740,7 @@ app.patch('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) =>
   }
 });
 
-async function deleteGroupConversation(conv, actorUser) {
+async function deleteGroupConversation(conv, actorUser, options = {}) {
   const convId = Number(conv.id);
   const memberIds = await getConversationMemberIds(convId);
 
@@ -770,10 +772,82 @@ async function deleteGroupConversation(conv, actorUser) {
         name: conv.name || '',
         deletedBy: actorUser.displayName,
         deletedById: actorUser.id,
+        ...(options.reason ? { reason: options.reason } : {}),
       });
     }
   }
 }
+
+// Admin: Delete a user account
+app.delete('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const targetId = Number(req.params.id);
+    if (!targetId) {
+      return res.status(400).json({ error: 'ID tài khoản không hợp lệ.' });
+    }
+    if (targetId === req.user.id) {
+      return res.status(400).json({ error: 'Không thể tự xóa tài khoản quản trị đang đăng nhập.' });
+    }
+    const target = await getUserById(targetId);
+    if (!target) {
+      return res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+    }
+
+    // Kick active sockets first
+    if (io) {
+      const sids = onlineUsers.get(targetId);
+      if (sids) {
+        for (const sid of Array.from(sids)) {
+          const sock = io.sockets.sockets.get(sid);
+          if (sock) {
+            sock.emit('auth:kicked', { reason: 'Tài khoản của bạn đã bị xóa bởi quản trị viên.' });
+            sock.disconnect(true);
+          }
+        }
+      }
+    }
+
+    // Delete 1-1 DMs involving this user so orphan DMs aren't left behind
+    const dmConvs = await queryAll(
+      `SELECT c.* FROM conversations c
+       JOIN conversation_members cm ON cm.conversation_id = c.id
+       WHERE c.type = 'dm' AND cm.user_id = ?`,
+      [targetId]
+    );
+    for (const dmConv of dmConvs) {
+      await deleteGroupConversation(dmConv, req.user, { reason: 'user-deleted' });
+    }
+
+    // Collect file URLs referenced by this user's messages and avatar
+    const msgFiles = await queryAll(
+      'SELECT DISTINCT file_url FROM messages WHERE sender_id = ? AND file_url IS NOT NULL',
+      [targetId]
+    );
+    const urlsToCheck = msgFiles.map((r) => r.file_url);
+    if (target.avatar_url) urlsToCheck.push(target.avatar_url);
+
+    // Nullify non-cascading references before deleting the user (SQLite FK compatibility)
+    await queryRun('UPDATE conversations SET created_by = NULL WHERE created_by = ?', [targetId]);
+    await queryRun('UPDATE messages SET pinned_by = NULL WHERE pinned_by = ?', [targetId]);
+    await queryRun('UPDATE group_roles SET created_by = NULL WHERE created_by = ?', [targetId]);
+    await queryRun('DELETE FROM polls WHERE created_by = ?', [targetId]);
+    await queryRun('DELETE FROM messages WHERE sender_id = ?', [targetId]);
+    await queryRun('DELETE FROM users WHERE id = ?', [targetId]);
+
+    for (const url of urlsToCheck) {
+      await cleanupOrphanStoredFile(url);
+    }
+
+    if (io) {
+      io.emit('user:updated', { id: targetId, deleted: true });
+    }
+
+    res.json({ ok: true, userId: targetId });
+  } catch (err) {
+    console.error('Admin delete user error:', err);
+    res.status(500).json({ error: 'Không thể xóa tài khoản.' });
+  }
+});
 
 // Admin: Delete a conversation/group
 app.delete('/api/admin/conversations/:id', requireAuth, requireAdmin, async (req, res) => {
@@ -795,20 +869,99 @@ app.delete('/api/admin/conversations/:id', requireAuth, requireAdmin, async (req
   }
 });
 
-// Users list (active users)
-app.get('/api/users', requireAuth, async (_req, res) => {
+// Users list (active users, split into visible friends and hidden/removed friends)
+app.get('/api/users', requireAuth, async (req, res) => {
   try {
     const rows = await queryAll(
       'SELECT * FROM users WHERE is_active = 1 ORDER BY LOWER(display_name) ASC'
     );
-    const users = rows.map((r) => ({
-      ...sanitizeUser(r),
-      online: isUserOnline(r.id),
-    }));
-    res.json({ users });
+    const hiddenRows = await queryAll(
+      'SELECT target_user_id FROM hidden_friends WHERE user_id = ?',
+      [req.user.id]
+    );
+    const hiddenSet = new Set(hiddenRows.map((r) => Number(r.target_user_id)));
+
+    const users = [];
+    const hiddenUsers = [];
+    for (const r of rows) {
+      const item = {
+        ...sanitizeUser(r),
+        online: isUserOnline(r.id),
+      };
+      if (hiddenSet.has(Number(r.id)) && Number(r.id) !== req.user.id) {
+        hiddenUsers.push(item);
+      } else {
+        users.push(item);
+      }
+    }
+    res.json({ users, hiddenUsers });
   } catch (err) {
     console.error('Users list error:', err);
     res.status(500).json({ error: 'Không thể tải danh sách bạn bè.' });
+  }
+});
+
+// Remove friend: hide user from friend picker and delete existing 1-1 DM
+app.delete('/api/friends/:targetUserId', requireAuth, async (req, res) => {
+  try {
+    const targetUserId = Number(req.params.targetUserId);
+    if (!targetUserId || targetUserId === req.user.id) {
+      return res.status(400).json({ error: 'Không thể xóa bạn bè với chính mình.' });
+    }
+    const targetUser = await getUserById(targetUserId);
+    if (!targetUser) {
+      return res.status(404).json({ error: 'Không tìm thấy người dùng này.' });
+    }
+
+    await queryRun(
+      'INSERT INTO hidden_friends (user_id, target_user_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING',
+      [req.user.id, targetUserId, nowUtc()]
+    );
+
+    const dmConv = await queryGet(
+      `SELECT c.* FROM conversations c
+       JOIN conversation_members cm1 ON cm1.conversation_id = c.id AND cm1.user_id = ?
+       JOIN conversation_members cm2 ON cm2.conversation_id = c.id AND cm2.user_id = ?
+       WHERE c.type = 'dm'
+       LIMIT 1`,
+      [req.user.id, targetUserId]
+    );
+
+    let removedConversationId = null;
+    if (dmConv) {
+      removedConversationId = Number(dmConv.id);
+      const msgFiles = await queryAll(
+        'SELECT DISTINCT file_url FROM messages WHERE conversation_id = ? AND file_url IS NOT NULL',
+        [removedConversationId]
+      );
+      await deleteGroupConversation(dmConv, req.user, { reason: 'unfriended' });
+      for (const f of msgFiles) {
+        await cleanupOrphanStoredFile(f.file_url);
+      }
+    }
+
+    res.json({ ok: true, targetUserId, removedConversationId });
+  } catch (err) {
+    console.error('Remove friend error:', err);
+    res.status(500).json({ error: 'Không thể xóa bạn bè.' });
+  }
+});
+
+// Restore removed friend
+app.delete('/api/friends/:targetUserId/hidden', requireAuth, async (req, res) => {
+  try {
+    const targetUserId = Number(req.params.targetUserId);
+    if (!targetUserId) {
+      return res.status(400).json({ error: 'Người dùng không hợp lệ.' });
+    }
+    await queryRun(
+      'DELETE FROM hidden_friends WHERE user_id = ? AND target_user_id = ?',
+      [req.user.id, targetUserId]
+    );
+    res.json({ ok: true, targetUserId });
+  } catch (err) {
+    console.error('Restore friend error:', err);
+    res.status(500).json({ error: 'Không thể kết bạn lại.' });
   }
 });
 
@@ -1448,6 +1601,7 @@ app.get('/api/conversations/:id/media', requireAuth, async (req, res) => {
       return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
     }
     await sweepExpiredMessages();
+    const clearedBeforeId = await getMemberClearedBeforeId(convId, req.user.id);
 
     const baseSelect = `
       SELECT m.id, m.msg_type, m.content, m.file_url, m.file_name, m.file_size, m.created_at,
@@ -1455,12 +1609,12 @@ app.get('/api/conversations/:id/media', requireAuth, async (req, res) => {
       FROM messages m
       JOIN users u ON u.id = m.sender_id
       LEFT JOIN conversation_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = m.sender_id
-      WHERE m.conversation_id = ? AND m.is_deleted = 0
+      WHERE m.conversation_id = ? AND m.id > ? AND m.is_deleted = 0
     `;
 
     const imageRows = await queryAll(
       `${baseSelect} AND m.msg_type = 'image' AND m.file_url IS NOT NULL ORDER BY m.id DESC LIMIT 60`,
-      [convId]
+      [convId, clearedBeforeId]
     );
     const images = imageRows.map((r) => ({
       messageId: Number(r.id),
@@ -1473,7 +1627,7 @@ app.get('/api/conversations/:id/media', requireAuth, async (req, res) => {
 
     const fileRows = await queryAll(
       `${baseSelect} AND m.msg_type IN ('file', 'audio') AND m.file_url IS NOT NULL ORDER BY m.id DESC LIMIT 60`,
-      [convId]
+      [convId, clearedBeforeId]
     );
     const files = fileRows.map((r) => ({
       messageId: Number(r.id),
@@ -1487,7 +1641,7 @@ app.get('/api/conversations/:id/media', requireAuth, async (req, res) => {
 
     const linkRows = await queryAll(
       `${baseSelect} AND m.msg_type IN ('text', 'image', 'file') AND (LOWER(m.content) LIKE '%http://%' OR LOWER(m.content) LIKE '%https://%') ORDER BY m.id DESC LIMIT 100`,
-      [convId]
+      [convId, clearedBeforeId]
     );
     const links = [];
     const seen = new Set();
@@ -1533,6 +1687,7 @@ app.get('/api/conversations/:id/messages', requireAuth, async (req, res) => {
       return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
     }
     await sweepExpiredMessages();
+    const clearedBeforeId = await getMemberClearedBeforeId(convId, req.user.id);
 
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
     const before = Number(req.query.before) || 0;
@@ -1542,23 +1697,23 @@ app.get('/api/conversations/:id/messages', requireAuth, async (req, res) => {
     if (q) {
       rows = await queryAll(
         `SELECT * FROM messages
-         WHERE conversation_id = ? AND is_deleted = 0 AND LOWER(content) LIKE LOWER(?)
+         WHERE conversation_id = ? AND id > ? AND is_deleted = 0 AND LOWER(content) LIKE LOWER(?)
          ORDER BY id DESC LIMIT ?`,
-        [convId, `%${q}%`, limit]
+        [convId, clearedBeforeId, `%${q}%`, limit]
       );
     } else if (before > 0) {
       rows = await queryAll(
         `SELECT * FROM messages
-         WHERE conversation_id = ? AND id < ?
+         WHERE conversation_id = ? AND id > ? AND id < ?
          ORDER BY id DESC LIMIT ?`,
-        [convId, before, limit]
+        [convId, clearedBeforeId, before, limit]
       );
     } else {
       rows = await queryAll(
         `SELECT * FROM messages
-         WHERE conversation_id = ?
+         WHERE conversation_id = ? AND id > ?
          ORDER BY id DESC LIMIT ?`,
-        [convId, limit]
+        [convId, clearedBeforeId, limit]
       );
     }
 
@@ -1568,6 +1723,88 @@ app.get('/api/conversations/:id/messages', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('Messages list error:', err);
     res.status(500).json({ error: 'Không thể tải tin nhắn.' });
+  }
+});
+
+// Clear conversation message history ('me' watermark or 'all' hard wipe)
+app.delete('/api/conversations/:id/messages', requireAuth, async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    if (!convId || !(await isConversationMember(convId, req.user.id))) {
+      return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
+    }
+    const conv = await queryGet('SELECT * FROM conversations WHERE id = ?', [convId]);
+    if (!conv) {
+      return res.status(404).json({ error: 'Không tìm thấy cuộc trò chuyện.' });
+    }
+
+    const scope = req.body?.scope === 'all' ? 'all' : 'me';
+
+    if (scope === 'me') {
+      const maxRow = await queryGet(
+        'SELECT MAX(id) AS max_id FROM messages WHERE conversation_id = ?',
+        [convId]
+      );
+      const maxId = Number(maxRow?.max_id || 0);
+      await queryRun(
+        `UPDATE conversation_members
+         SET cleared_before_message_id = CASE WHEN cleared_before_message_id > ? THEN cleared_before_message_id ELSE ? END,
+             last_read_message_id = CASE WHEN last_read_message_id > ? THEN last_read_message_id ELSE ? END
+         WHERE conversation_id = ? AND user_id = ?`,
+        [maxId, maxId, maxId, maxId, convId, req.user.id]
+      );
+      if (io) {
+        const updatedConv = enrichConversationForViewer(await getConversationDetail(convId, req.user.id));
+        io.to(`user:${req.user.id}`).emit('conversation:cleared', {
+          conversationId: convId,
+          scope: 'me',
+        });
+        io.to(`user:${req.user.id}`).emit('conversation:updated', updatedConv);
+      }
+      return res.json({ ok: true, conversationId: convId, scope: 'me', clearedBeforeMessageId: maxId });
+    }
+
+    // scope === 'all'
+    const membership = await queryGet(
+      'SELECT member_role FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+      [convId, req.user.id]
+    );
+    const canClearAll =
+      conv.type === 'dm' ||
+      req.user.role === 'admin' ||
+      (membership && membership.member_role === 'owner');
+    if (!canClearAll) {
+      return res.status(403).json({ error: 'Trong nhóm, chỉ trưởng nhóm hoặc quản trị viên mới có thể xóa lịch sử cho mọi người.' });
+    }
+
+    const fileRows = await queryAll(
+      'SELECT DISTINCT file_url FROM messages WHERE conversation_id = ? AND file_url IS NOT NULL',
+      [convId]
+    );
+    await queryRun('DELETE FROM messages WHERE conversation_id = ?', [convId]);
+    await queryRun(
+      'UPDATE conversation_members SET cleared_before_message_id = 0, last_read_message_id = 0 WHERE conversation_id = ?',
+      [convId]
+    );
+
+    for (const f of fileRows) {
+      await cleanupOrphanStoredFile(f.file_url);
+    }
+
+    if (io) {
+      io.to(`conv:${convId}`).emit('conversation:cleared', {
+        conversationId: convId,
+        scope: 'all',
+        clearedBy: req.user.displayName,
+        clearedById: req.user.id,
+      });
+    }
+    await emitConversationUpdate(convId, 'conversation:updated');
+
+    res.json({ ok: true, conversationId: convId, scope: 'all' });
+  } catch (err) {
+    console.error('Clear history error:', err);
+    res.status(500).json({ error: 'Không thể xóa lịch sử tin nhắn.' });
   }
 });
 

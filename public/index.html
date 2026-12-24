@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/css/style.css?v=17" />
+  <link rel="stylesheet" href="/css/style.css?v=18" />
 </head>
 <body>
   <!-- ========== AUTH VIEW ========== -->
@@ -455,6 +455,10 @@
       <div class="modal-body">
         <input type="text" id="dm-user-search" class="modal-search" placeholder="Tìm theo tên hoặc username..." />
         <div id="dm-user-list" class="user-picker-list"></div>
+        <div id="hidden-friends-wrap" class="hidden-friends-wrap hidden">
+          <div class="hidden-friends-title">Bạn bè đã xóa</div>
+          <div id="hidden-friends-list" class="hidden-friends-list"></div>
+        </div>
       </div>
     </div>
 
@@ -676,6 +680,39 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-outline modal-close">Hủy</button>
           <button type="button" id="confirm-delete-group-btn" class="btn btn-danger">🗑️ Xóa vĩnh viễn nhóm</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Clear Chat History Modal -->
+    <div id="modal-clear-history" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="modal-clear-history-title">
+      <div class="modal-header">
+        <h3 id="modal-clear-history-title">Xóa lịch sử tin nhắn</h3>
+        <button type="button" class="icon-btn modal-close" aria-label="Đóng">×</button>
+      </div>
+      <div class="modal-body">
+        <p id="clear-history-desc" class="modal-desc"></p>
+        <div id="clear-history-error" class="form-error hidden"></div>
+        <div class="modal-footer modal-footer-stack">
+          <button type="button" class="btn btn-outline modal-close">Hủy</button>
+          <button type="button" id="clear-history-me-btn" class="btn btn-soft">🧹 Xóa phía tôi</button>
+          <button type="button" id="clear-history-all-btn" class="btn btn-danger">🗑️ Xóa cho mọi người</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Remove Friend Confirmation Modal -->
+    <div id="modal-remove-friend" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="modal-remove-friend-title">
+      <div class="modal-header">
+        <h3 id="modal-remove-friend-title">Xóa bạn bè</h3>
+        <button type="button" class="icon-btn modal-close" aria-label="Đóng">×</button>
+      </div>
+      <div class="modal-body">
+        <p id="remove-friend-desc" class="modal-desc"></p>
+        <div id="remove-friend-error" class="form-error hidden"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline modal-close">Hủy</button>
+          <button type="button" id="confirm-remove-friend-btn" class="btn btn-danger">🚫 Xóa bạn bè</button>
         </div>
       </div>
     </div>
@@ -1136,9 +1173,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/js/stickers.js?v=17"></script>
-  <script src="/js/call.js?v=17"></script>
-  <script src="/js/activities.js?v=17"></script>
-  <script src="/js/app.js?v=17"></script>
+  <script src="/js/stickers.js?v=18"></script>
+  <script src="/js/call.js?v=18"></script>
+  <script src="/js/activities.js?v=18"></script>
+  <script src="/js/app.js?v=18"></script>
 </body>
 </html>
