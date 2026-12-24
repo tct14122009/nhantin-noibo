@@ -20,6 +20,7 @@ process.env.SKIP_OEMBED = '1';
 
 const { startServer } = require('../src/server');
 const { closeDb, toPgSql } = require('../src/db');
+const { getDictStats } = require('../src/vietnameseDict');
 
 function waitForEvent(socket, eventName, timeoutMs = 4000, predicate = null) {
   return new Promise((resolve, reject) => {
@@ -623,13 +624,24 @@ async function run() {
     assert.equal(autoQ.watch.videoId, 'dQw4w9WgXcQ');
     s1.emit('watch:stop', { conversationId: dmId });
 
-    // 10g-2. Word Chain (Nối Từ)
+    // 10g-2. Word Chain (Nối Từ) + Real Vietnamese Dictionary Validation
+    assert.ok(getDictStats().totalWords > 20000, 'Vietnamese dictionary should contain > 20,000 word pairs');
+
+    // Gibberish starter rejected
+    const badStarter = await new Promise((resolve) =>
+      s1.emit('wordchain:start', { conversationId: dmId, turnSeconds: 2, startWord: 'abc xyz' }, resolve)
+    );
+    assert.equal(badStarter.ok, false);
+    assert.ok(badStarter.error.includes('từ điển'));
+
     const wcStart = await new Promise((resolve) =>
       s1.emit('wordchain:start', { conversationId: dmId, turnSeconds: 2, startWord: 'hoa hồng' }, resolve)
     );
     assert.equal(wcStart.ok, true);
     assert.equal(wcStart.game.currentWord, 'hoa hồng');
     assert.equal(wcStart.game.nextSyllable, 'hồng');
+    assert.ok(wcStart.game.dictWordCount > 20000);
+    assert.ok(wcStart.game.availableNextCount > 0);
 
     // Reroll works before any word is chained
     const wcReroll = await new Promise((resolve) =>
@@ -644,11 +656,18 @@ async function run() {
     );
     assert.equal(wcStart2.ok, true);
 
-    // Invalid syllable count, duplicate syllable, wrong starting syllable rejected
+    // Invalid syllable count, duplicate syllable, wrong starting syllable, non-member rejected
     assert.equal((await new Promise((r) => s1.emit('wordchain:submit', { conversationId: dmId, word: 'phê' }, r))).ok, false);
     assert.equal((await new Promise((r) => s1.emit('wordchain:submit', { conversationId: dmId, word: 'phê phê' }, r))).ok, false);
     assert.equal((await new Promise((r) => s1.emit('wordchain:submit', { conversationId: dmId, word: 'hoa sen' }, r))).ok, false);
     assert.equal((await new Promise((r) => s3.emit('wordchain:submit', { conversationId: dmId, word: 'phê pha' }, r))).ok, false);
+
+    // Gibberish / non-existent 2-syllable words rejected by dictionary
+    for (const fakeWord of ['phê asdfgh', 'phê zzz', 'phê bàn']) {
+      const fakeRes = await new Promise((r) => s1.emit('wordchain:submit', { conversationId: dmId, word: fakeWord }, r));
+      assert.equal(fakeRes.ok, false, `Expected "${fakeWord}" to be rejected`);
+      assert.ok(fakeRes.error.includes('từ điển'), `Expected dictionary error for "${fakeWord}", got: ${fakeRes.error}`);
+    }
 
     // Valid NFC word accepted; consecutive turn by same user rejected
     const wcOk1 = await new Promise((r) => s1.emit('wordchain:submit', { conversationId: dmId, word: 'phê bình'.normalize('NFD') }, r));
@@ -760,6 +779,57 @@ async function run() {
     s1.emit('draw:clear', { conversationId: dmId });
     await clearedP;
     s1.emit('draw:close', { conversationId: dmId });
+
+    // 10i-2. Cờ Vua (Chess) — start, join, validation, Fool's Mate, reset swap, resign, close
+    const chessStart = await new Promise((res) => s1.emit('chess:start', { conversationId: dmId, solo: false }, res));
+    assert.equal(chessStart.ok, true);
+    assert.equal(chessStart.game.status, 'waiting');
+    assert.equal(chessStart.game.turn, 'w');
+
+    // Non-member cannot join
+    const badChessJoin = await new Promise((res) => s3.emit('chess:join', { conversationId: dmId }, res));
+    assert.equal(badChessJoin.ok, false);
+
+    const chessJoin = await new Promise((res) => s2.emit('chess:join', { conversationId: dmId }, res));
+    assert.equal(chessJoin.ok, true);
+    assert.equal(chessJoin.game.status, 'playing');
+
+    // Out-of-turn & illegal moves rejected
+    assert.equal((await new Promise((res) => s2.emit('chess:move', { conversationId: dmId, from: 'e7', to: 'e5' }, res))).ok, false);
+    assert.equal((await new Promise((res) => s1.emit('chess:move', { conversationId: dmId, from: 'e2', to: 'e5' }, res))).ok, false);
+
+    // Fool's Mate: 1. f3 e5 2. g4 Qh4#
+    assert.equal((await new Promise((res) => s1.emit('chess:move', { conversationId: dmId, from: 'f2', to: 'f3' }, res))).ok, true);
+    assert.equal((await new Promise((res) => s2.emit('chess:move', { conversationId: dmId, from: 'e7', to: 'e5' }, res))).ok, true);
+    assert.equal((await new Promise((res) => s1.emit('chess:move', { conversationId: dmId, from: 'g2', to: 'g4' }, res))).ok, true);
+    const mateSysP = waitForEvent(s1, 'message:new', 4000, (m) => m.conversationId === dmId && m.content.includes('Chiếu hết'));
+    const mateMove = await new Promise((res) => s2.emit('chess:move', { conversationId: dmId, from: 'd8', to: 'h4' }, res));
+    assert.equal(mateMove.ok, true);
+    assert.equal(mateMove.finished, true);
+    assert.equal(mateMove.game.endReason, 'checkmate');
+    assert.equal(mateMove.game.winner, 'b');
+    assert.equal(mateMove.game.scores.b, 1);
+    await mateSysP;
+
+    // Reset swaps White/Black and scores
+    const chessReset = await new Promise((res) => s1.emit('chess:reset', { conversationId: dmId }, res));
+    assert.equal(chessReset.ok, true);
+    assert.equal(chessReset.game.status, 'playing');
+    assert.equal(chessReset.game.white.id, r2.data.user.id);
+    assert.equal(chessReset.game.black.id, r1.data.user.id);
+    assert.equal(chessReset.game.scores.w, 1);
+    assert.equal(chessReset.game.scores.b, 0);
+
+    // Resign awards win to opponent (Alice = Black now)
+    const resignAck = await new Promise((res) => s2.emit('chess:resign', { conversationId: dmId }, res));
+    assert.equal(resignAck.ok, true);
+    assert.equal(resignAck.game.endReason, 'resign');
+    assert.equal(resignAck.game.winner, 'b');
+    assert.equal(resignAck.game.scores.b, 1);
+
+    const chessClosedP = waitForEvent(s2, 'chess:state', 4000, (e) => e.conversationId === dmId && e.game === null);
+    s1.emit('chess:close', { conversationId: dmId });
+    await chessClosedP;
 
     // 10j. Screenshot / Capture alert detection, throttling, and membership check
     const secAlertP = waitForEvent(s2, 'security:alert', 4000, (e) => e.conversationId === dmId && e.action === 'screenshot');

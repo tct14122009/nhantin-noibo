@@ -1813,6 +1813,7 @@ function attachSocketIO(server) {
         ok: true,
         watch: activityManager.getWatchState(convId),
         caro: activityManager.getCaroState(convId),
+        chess: activityManager.getChessState(convId),
         board: activityManager.getBoardState(convId),
         stream: activityManager.getStreamSummary(convId),
         wordChain: activityManager.getWordChainState(convId),
@@ -2025,6 +2026,16 @@ function attachSocketIO(server) {
       const res = activityManager.submitWordChain(convId, freshUser, payload?.word);
       if (!res.ok) return cb?.(res);
       io.to(`conv:${convId}`).emit('wordchain:state', { conversationId: convId, game: res.game });
+      if (res.finished && res.deadEnd) {
+        const sysMsg = await createSystemMessage(
+          convId,
+          userId,
+          `🏆 ${freshUser.displayName} tung từ khóa chết "${res.game.currentWord}" — hết đường nối và thắng ngay (+3 điểm thưởng)!`,
+          'system'
+        );
+        io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        await emitConversationUpdate(convId, 'conversation:updated');
+      }
       cb?.(res);
     });
 
@@ -2202,6 +2213,132 @@ function attachSocketIO(server) {
       if (!convId || !(await isConversationMember(convId, userId))) return;
       activityManager.closeCaro(convId);
       io.to(`conv:${convId}`).emit('caro:state', { conversationId: convId, game: null });
+      await emitConversationUpdate(convId, 'conversation:updated');
+    });
+
+    // ----- Cờ Vua (Chess) -----
+    socket.on('chess:start', async (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !(await isConversationMember(convId, userId))) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const freshUser = sanitizeUser(await getUserById(userId));
+        const solo = Boolean(payload?.solo);
+        const game = activityManager.startChess(convId, freshUser, { solo });
+        const sysMsg = await createSystemMessage(
+          convId,
+          userId,
+          solo
+            ? `♟️ ${freshUser.displayName} đã mở bàn Cờ Vua (tự đánh / tập luyện)`
+            : `♟️ ${freshUser.displayName} đã mở bàn Cờ Vua (chờ đối thủ cầm quân Đen)`,
+          'system'
+        );
+        io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        io.to(`conv:${convId}`).emit('chess:state', { conversationId: convId, game });
+        await emitConversationUpdate(convId, 'conversation:updated');
+        cb?.({ ok: true, game });
+      } catch (err) {
+        console.error('chess:start error:', err);
+        cb?.({ ok: false, error: 'Không thể mở bàn Cờ Vua.' });
+      }
+    });
+
+    socket.on('chess:join', async (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !(await isConversationMember(convId, userId))) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const freshUser = sanitizeUser(await getUserById(userId));
+        const res = activityManager.joinChess(convId, freshUser);
+        if (!res.ok) return cb?.(res);
+        if (res.started) {
+          const sysMsg = await createSystemMessage(
+            convId,
+            userId,
+            `♟️ ${freshUser.displayName} đã tham gia ván Cờ Vua (cầm quân Đen)`,
+            'system'
+          );
+          io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        }
+        io.to(`conv:${convId}`).emit('chess:state', { conversationId: convId, game: res.game });
+        await emitConversationUpdate(convId, 'conversation:updated');
+        cb?.(res);
+      } catch (err) {
+        console.error('chess:join error:', err);
+        cb?.({ ok: false, error: 'Không thể tham gia bàn Cờ Vua.' });
+      }
+    });
+
+    socket.on('chess:move', async (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !(await isConversationMember(convId, userId))) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const res = activityManager.moveChess(convId, userId, {
+          from: payload?.from,
+          to: payload?.to,
+          promotion: payload?.promotion,
+        });
+        if (!res.ok) return cb?.(res);
+        io.to(`conv:${convId}`).emit('chess:state', { conversationId: convId, game: res.game });
+        if (res.finished) {
+          const reasonLabel =
+            res.game.endReason === 'stalemate'
+              ? 'hết nước đi (Stalemate)'
+              : res.game.endReason === 'threefold'
+                ? 'lặp lại thế cờ 3 lần'
+                : res.game.endReason === 'insufficient'
+                  ? 'không đủ lực lượng chiếu hết'
+                  : 'hòa';
+          const text = res.draw
+            ? `♟️ Ván Cờ Vua kết thúc hòa (${reasonLabel})!`
+            : `🏆 Chiếu hết! ${res.winnerUser?.displayName || (res.game.winner === 'w' ? 'Trắng' : 'Đen')} đã thắng ván Cờ Vua!`;
+          const sysMsg = await createSystemMessage(convId, userId, text, 'system');
+          io.to(`conv:${convId}`).emit('message:new', sysMsg);
+          await emitConversationUpdate(convId, 'conversation:updated');
+        }
+        cb?.(res);
+      } catch (err) {
+        console.error('chess:move error:', err);
+        cb?.({ ok: false, error: 'Không thể thực hiện nước đi.' });
+      }
+    });
+
+    socket.on('chess:resign', async (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !(await isConversationMember(convId, userId))) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const res = activityManager.resignChess(convId, userId);
+      if (!res.ok) return cb?.(res);
+      io.to(`conv:${convId}`).emit('chess:state', { conversationId: convId, game: res.game });
+      const text = `♟️ ${res.loserUser?.displayName || 'Một người chơi'} đã đầu hàng. 🏆 ${res.winnerUser?.displayName || (res.winnerColor === 'w' ? 'Trắng' : 'Đen')} thắng ván Cờ Vua!`;
+      const sysMsg = await createSystemMessage(convId, userId, text, 'system');
+      io.to(`conv:${convId}`).emit('message:new', sysMsg);
+      await emitConversationUpdate(convId, 'conversation:updated');
+      cb?.(res);
+    });
+
+    socket.on('chess:reset', async (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !(await isConversationMember(convId, userId))) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const game = activityManager.resetChess(convId);
+      if (game) {
+        io.to(`conv:${convId}`).emit('chess:state', { conversationId: convId, game });
+      }
+      cb?.({ ok: Boolean(game), game });
+    });
+
+    socket.on('chess:close', async (payload) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !(await isConversationMember(convId, userId))) return;
+      activityManager.closeChess(convId);
+      io.to(`conv:${convId}`).emit('chess:state', { conversationId: convId, game: null });
       await emitConversationUpdate(convId, 'conversation:updated');
     });
 

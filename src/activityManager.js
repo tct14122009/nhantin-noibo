@@ -1,4 +1,6 @@
+const { Chess } = require('chess.js');
 const { WORD_CHAIN_STARTERS, QUIZ_CATEGORIES, QUIZ_QUESTIONS } = require('./gameData');
+const { hasVietnameseWord, countNextWords, pickValidStarter, getDictStats } = require('./vietnameseDict');
 
 const CARO_SIZE = 15;
 const MAX_BOARD_STROKES = 3000;
@@ -86,6 +88,7 @@ class ActivityManager {
   constructor() {
     this.watchRooms = new Map(); // convId -> { videoId, title, isPlaying, currentTime, updatedAtMs, updatedBy, loopMode, queue }
     this.caroGames = new Map();  // convId -> game state
+    this.chessGames = new Map(); // convId -> chess game state
     this.boards = new Map();     // convId -> { active, strokes, updatedBy }
     this.liveStreams = new Map(); // convId -> { conversationId, hostSocketId, hostUser, title, startedAt, viewers: Map<socketId, user> }
     this.wordChains = new Map(); // convId -> word chain state
@@ -666,9 +669,7 @@ class ActivityManager {
   }
 
   pickRandomStarter(excludeWord = '') {
-    const pool = WORD_CHAIN_STARTERS.filter((w) => w !== excludeWord);
-    const list = pool.length > 0 ? pool : WORD_CHAIN_STARTERS;
-    return list[Math.floor(Math.random() * list.length)];
+    return pickValidStarter(WORD_CHAIN_STARTERS, excludeWord);
   }
 
   scheduleWordChainTimeout(conversationId) {
@@ -711,6 +712,12 @@ class ActivityManager {
       const norm = normalizeVietnameseWord(startWord);
       const valid = validateTwoSyllableWord(norm);
       if (!valid.ok) return { ok: false, error: valid.error };
+      if (!hasVietnameseWord(valid.parts[0], valid.parts[1])) {
+        return { ok: false, error: `Từ "${norm}" không có trong từ điển tiếng Việt!` };
+      }
+      if (countNextWords(valid.parts[1], new Set([norm])) === 0) {
+        return { ok: false, error: `Từ "${norm}" là từ cụt (không có từ nối tiếp), hãy chọn từ khác!` };
+      }
       starter = norm;
     } else {
       starter = this.pickRandomStarter();
@@ -776,6 +783,9 @@ class ActivityManager {
     if (game.usedWords.has(norm)) {
       return { ok: false, error: `Từ "${norm}" đã được dùng trong ván này!` };
     }
+    if (!hasVietnameseWord(valid.parts[0], valid.parts[1])) {
+      return { ok: false, error: `Từ "${norm}" không có trong từ điển tiếng Việt!` };
+    }
 
     const pickedUser = pickUser(user);
     game.usedWords.add(norm);
@@ -792,6 +802,23 @@ class ActivityManager {
     entry.score += 1;
     entry.user = pickedUser;
     game.scores.set(pickedUser.id, entry);
+
+    const remainingNext = countNextWords(game.nextSyllable, game.usedWords);
+    if (remainingNext === 0) {
+      this.clearWordChainTimer(convId);
+      game.status = 'finished';
+      game.endReason = 'deadend';
+      game.winner = pickedUser;
+      game.deadlineMs = Date.now();
+      entry.score += 3;
+      game.scores.set(pickedUser.id, entry);
+      return {
+        ok: true,
+        finished: true,
+        deadEnd: true,
+        game: this.getWordChainState(convId),
+      };
+    }
 
     this.scheduleWordChainTimeout(convId);
     return { ok: true, game: this.getWordChainState(convId) };
@@ -823,6 +850,8 @@ class ActivityManager {
       endReason: g.endReason,
       deadlineMs: g.deadlineMs,
       serverNowMs: Date.now(),
+      dictWordCount: getDictStats().totalWords,
+      availableNextCount: countNextWords(g.nextSyllable, g.usedWords),
       leaderboard,
     };
   }
@@ -1043,11 +1072,250 @@ class ActivityManager {
     };
   }
 
+  // ---------- Cờ Vua (Chess) ----------
+  startChess(conversationId, user, { solo = false } = {}) {
+    const convId = Number(conversationId);
+    const isSolo = Boolean(solo);
+    const picked = pickUser(user);
+    const game = {
+      chess: new Chess(),
+      white: picked,
+      black: isSolo ? picked : null,
+      solo: isSolo,
+      status: isSolo ? 'playing' : 'waiting',
+      winner: null,
+      endReason: null,
+      lastMove: null,
+      scores: { w: 0, b: 0 },
+      moveHistory: [],
+      captured: { w: [], b: [] },
+    };
+    this.chessGames.set(convId, game);
+    return this.getChessState(convId);
+  }
+
+  joinChess(conversationId, user) {
+    const convId = Number(conversationId);
+    const game = this.chessGames.get(convId);
+    if (!game) return { ok: false, error: 'Chưa có bàn Cờ Vua nào.' };
+    if (game.white && game.white.id === user.id) {
+      return { ok: true, game: this.getChessState(convId) };
+    }
+    if (game.black && game.black.id === user.id) {
+      return { ok: true, game: this.getChessState(convId) };
+    }
+    if (game.status !== 'waiting' || game.black) {
+      return { ok: false, error: 'Bàn Cờ Vua đã đủ 2 người chơi.' };
+    }
+    game.black = pickUser(user);
+    game.status = 'playing';
+    return { ok: true, game: this.getChessState(convId), started: true };
+  }
+
+  moveChess(conversationId, userId, { from, to, promotion } = {}) {
+    const convId = Number(conversationId);
+    const game = this.chessGames.get(convId);
+    if (!game) return { ok: false, error: 'Không tìm thấy bàn Cờ Vua.' };
+    if (game.status !== 'playing') {
+      return { ok: false, error: 'Ván cờ chưa bắt đầu hoặc đã kết thúc.' };
+    }
+
+    const turn = game.chess.turn(); // 'w' | 'b'
+    const expectedPlayer = turn === 'w' ? game.white : game.black;
+    if (!expectedPlayer || expectedPlayer.id !== userId) {
+      return { ok: false, error: 'Chưa tới lượt của bạn.' };
+    }
+
+    const fromSq = String(from || '').trim().toLowerCase();
+    const toSq = String(to || '').trim().toLowerCase();
+    if (!/^[a-h][1-8]$/.test(fromSq) || !/^[a-h][1-8]$/.test(toSq)) {
+      return { ok: false, error: 'Ô cờ không hợp lệ.' };
+    }
+
+    const safePromo = ['q', 'r', 'b', 'n'].includes(String(promotion || '').toLowerCase())
+      ? String(promotion).toLowerCase()
+      : 'q';
+
+    let move = null;
+    try {
+      move = game.chess.move({ from: fromSq, to: toSq, promotion: safePromo });
+    } catch {
+      move = null;
+    }
+    if (!move) {
+      return { ok: false, error: 'Nước đi không hợp lệ.' };
+    }
+
+    game.lastMove = {
+      from: move.from,
+      to: move.to,
+      san: move.san,
+      color: move.color,
+      piece: move.piece,
+    };
+    game.moveHistory.push(move.san);
+    if (move.captured) {
+      game.captured[move.color].push(move.captured);
+    }
+
+    if (game.chess.isCheckmate()) {
+      game.status = 'finished';
+      game.winner = move.color;
+      game.endReason = 'checkmate';
+      game.scores[move.color] += 1;
+    } else if (game.chess.isStalemate()) {
+      game.status = 'finished';
+      game.winner = 'draw';
+      game.endReason = 'stalemate';
+    } else if (game.chess.isThreefoldRepetition()) {
+      game.status = 'finished';
+      game.winner = 'draw';
+      game.endReason = 'threefold';
+    } else if (game.chess.isInsufficientMaterial()) {
+      game.status = 'finished';
+      game.winner = 'draw';
+      game.endReason = 'insufficient';
+    } else if (game.chess.isDraw()) {
+      game.status = 'finished';
+      game.winner = 'draw';
+      game.endReason = 'draw';
+    }
+
+    return {
+      ok: true,
+      game: this.getChessState(convId),
+      move,
+      finished: game.status === 'finished',
+      draw: game.winner === 'draw',
+      winnerUser: game.winner === 'w' ? game.white : game.winner === 'b' ? game.black : null,
+    };
+  }
+
+  resignChess(conversationId, userId) {
+    const convId = Number(conversationId);
+    const game = this.chessGames.get(convId);
+    if (!game) return { ok: false, error: 'Không tìm thấy bàn Cờ Vua.' };
+    if (game.status !== 'playing') return { ok: false, error: 'Ván cờ không đang diễn ra.' };
+
+    let loserColor = null;
+    if (game.solo && game.white?.id === userId) {
+      loserColor = game.chess.turn();
+    } else if (game.white?.id === userId) {
+      loserColor = 'w';
+    } else if (game.black?.id === userId) {
+      loserColor = 'b';
+    } else {
+      return { ok: false, error: 'Bạn không phải người chơi trong ván này.' };
+    }
+
+    const winnerColor = loserColor === 'w' ? 'b' : 'w';
+    game.status = 'finished';
+    game.winner = winnerColor;
+    game.endReason = 'resign';
+    game.scores[winnerColor] += 1;
+
+    return {
+      ok: true,
+      game: this.getChessState(convId),
+      winnerColor,
+      winnerUser: winnerColor === 'w' ? game.white : game.black,
+      loserUser: loserColor === 'w' ? game.white : game.black,
+    };
+  }
+
+  resetChess(conversationId) {
+    const convId = Number(conversationId);
+    const game = this.chessGames.get(convId);
+    if (!game) return null;
+    game.chess = new Chess();
+    game.winner = null;
+    game.endReason = null;
+    game.lastMove = null;
+    game.moveHistory = [];
+    game.captured = { w: [], b: [] };
+
+    if (game.white && game.black && !game.solo) {
+      const prevWhite = game.white;
+      game.white = game.black;
+      game.black = prevWhite;
+      const prevScoreW = game.scores.w;
+      game.scores.w = game.scores.b;
+      game.scores.b = prevScoreW;
+      game.status = 'playing';
+    } else if (game.white && game.black) {
+      game.status = 'playing';
+    } else {
+      game.status = 'waiting';
+    }
+    return this.getChessState(convId);
+  }
+
+  closeChess(conversationId) {
+    this.chessGames.delete(Number(conversationId));
+  }
+
+  getChessState(conversationId) {
+    const g = this.chessGames.get(Number(conversationId));
+    if (!g) return null;
+    const rawBoard = g.chess.board();
+    const board = rawBoard.map((row) =>
+      row.map((cell) => (cell ? { type: cell.type, color: cell.color, square: cell.square } : null))
+    );
+    const turn = g.chess.turn();
+    const inCheck = g.chess.isCheck();
+    let checkSquare = null;
+    if (inCheck) {
+      for (const row of board) {
+        for (const cell of row) {
+          if (cell && cell.type === 'k' && cell.color === turn) {
+            checkSquare = cell.square;
+          }
+        }
+      }
+    }
+
+    const legalMoves = {};
+    if (g.status === 'playing') {
+      const seen = new Set();
+      for (const m of g.chess.moves({ verbose: true })) {
+        const key = `${m.from}:${m.to}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (!legalMoves[m.from]) legalMoves[m.from] = [];
+        legalMoves[m.from].push({
+          to: m.to,
+          isPromotion: Boolean(m.promotion),
+          isCapture: Boolean(m.captured || m.flags?.includes('e')),
+        });
+      }
+    }
+
+    return {
+      fen: g.chess.fen(),
+      board,
+      white: g.white,
+      black: g.black,
+      solo: g.solo,
+      turn,
+      status: g.status,
+      winner: g.winner,
+      endReason: g.endReason,
+      inCheck,
+      checkSquare,
+      lastMove: g.lastMove ? { ...g.lastMove } : null,
+      scores: { ...g.scores },
+      moveHistory: [...g.moveHistory],
+      captured: { w: [...g.captured.w], b: [...g.captured.b] },
+      legalMoves,
+    };
+  }
+
   getRoomActivities(conversationId) {
     const convId = Number(conversationId);
     return {
       watch: this.getWatchState(convId),
       caro: this.getCaroState(convId),
+      chess: this.getChessState(convId),
       boardActive: Boolean(this.boards.get(convId)?.active),
       stream: this.getStreamSummary(convId),
       wordChain: this.getWordChainState(convId),

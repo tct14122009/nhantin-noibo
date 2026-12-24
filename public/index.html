@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/css/style.css?v=9" />
+  <link rel="stylesheet" href="/css/style.css?v=11" />
 </head>
 <body>
   <!-- ========== AUTH VIEW ========== -->
@@ -228,6 +228,7 @@
                 <button type="button" data-open-activity="stream">🖥️ Chiếu trình duyệt / Màn hình</button>
                 <button type="button" data-open-activity="watch">🎵 Xem &amp; Nghe chung (Playlist)</button>
                 <button type="button" data-open-activity="caro">⭕ Chơi Cờ Caro</button>
+                <button type="button" data-open-activity="chess">♟️ Chơi Cờ Vua</button>
                 <button type="button" data-open-activity="games">🔤 Nối Từ &amp; Đố Vui</button>
                 <button type="button" data-open-activity="draw">🎨 Bảng vẽ chung</button>
               </div>
@@ -726,10 +727,11 @@
     <div class="activity-header">
       <div class="act-tabs">
         <button type="button" class="act-tab" data-act-tab="stream">🖥️ Chiếu</button>
-        <button type="button" class="act-tab active" data-act-tab="watch">🎵 Xem &amp; Nghe</button>
-        <button type="button" class="act-tab" data-act-tab="caro">⭕ Cờ Caro</button>
+        <button type="button" class="act-tab active" data-act-tab="watch">🎵 Nhạc</button>
+        <button type="button" class="act-tab" data-act-tab="caro">⭕ Caro</button>
+        <button type="button" class="act-tab" data-act-tab="chess">♟️ Cờ Vua</button>
         <button type="button" class="act-tab" data-act-tab="games">🔤 Nối Từ / Đố</button>
-        <button type="button" class="act-tab" data-act-tab="draw">🎨 Bảng vẽ</button>
+        <button type="button" class="act-tab" data-act-tab="draw">🎨 Vẽ</button>
       </div>
       <button type="button" id="activity-min-btn" class="btn btn-outline btn-sm">Thu gọn</button>
     </div>
@@ -824,6 +826,7 @@
             <input type="checkbox" id="wc-solo-cb" />
             <span>Chế độ tập luyện (cho phép 1 người nối liên tiếp)</span>
           </label>
+          <p class="stream-tip">📖 Kiểm tra tự động theo từ điển tiếng Việt (57.000+ từ ghép) — từ lộn xộn hoặc không có nghĩa sẽ bị từ chối.</p>
           <div class="game-setup-actions">
             <button type="submit" class="btn btn-primary btn-sm">Bắt đầu ván Nối Từ</button>
           </div>
@@ -967,6 +970,37 @@
       </div>
     </div>
 
+    <!-- Cờ Vua View -->
+    <div id="act-view-chess" class="act-body hidden">
+      <div class="chess-top">
+        <span id="chess-status" class="chess-status">Chưa có bàn Cờ Vua nào.</span>
+        <div class="chess-btns">
+          <button type="button" id="chess-start-btn" class="btn btn-primary btn-sm">Tạo ván mới</button>
+          <button type="button" id="chess-solo-btn" class="btn btn-soft btn-sm">Tự đánh</button>
+          <button type="button" id="chess-join-btn" class="btn btn-primary btn-sm hidden">Tham gia (Đen)</button>
+          <button type="button" id="chess-flip-btn" class="btn btn-outline btn-sm hidden">🔄 Lật bàn</button>
+          <button type="button" id="chess-resign-btn" class="btn btn-outline btn-sm hidden">Đầu hàng</button>
+          <button type="button" id="chess-reset-btn" class="btn btn-soft btn-sm hidden">Chơi lại</button>
+          <button type="button" id="chess-close-btn" class="btn btn-outline btn-sm">Đóng ván</button>
+        </div>
+      </div>
+      <div id="chess-players" class="chess-players"></div>
+      <div id="chess-promo-bar" class="chess-promo-bar hidden">
+        <span>Chọn quân phong cấp:</span>
+        <div id="chess-promo-choices" class="chess-promo-choices"></div>
+        <button type="button" id="chess-promo-cancel" class="btn btn-outline btn-sm">Hủy</button>
+      </div>
+      <div class="chess-main-layout">
+        <div class="chess-board-wrap">
+          <div id="chess-board" class="chess-board" role="grid" aria-label="Bàn cờ vua 8x8"></div>
+        </div>
+        <div class="chess-history-box">
+          <div class="wc-box-title">Biên bản nước đi</div>
+          <div id="chess-history" class="chess-history"></div>
+        </div>
+      </div>
+    </div>
+
     <!-- Shared Whiteboard View -->
     <div id="act-view-draw" class="act-body hidden">
       <div class="draw-toolbar">
@@ -994,9 +1028,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/js/stickers.js?v=9"></script>
-  <script src="/js/call.js?v=9"></script>
-  <script src="/js/activities.js?v=9"></script>
-  <script src="/js/app.js?v=9"></script>
+  <script src="/js/stickers.js?v=11"></script>
+  <script src="/js/call.js?v=11"></script>
+  <script src="/js/activities.js?v=11"></script>
+  <script src="/js/app.js?v=11"></script>
 </body>
 </html>

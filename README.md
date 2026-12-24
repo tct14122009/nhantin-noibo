@@ -23,6 +23,7 @@
   - **Chiếu trình duyệt / Màn hình (Go Live kiểu Discord)**: chia sẻ 1 tab Chrome/Edge (kèm âm thanh tab) hoặc toàn màn hình trực tiếp qua WebRTC cho cả phòng cùng xem mọi trang web (TikTok, phim, đọc báo, Shopee...) mà không cần bật mic/camera.
   - **Xem & Nghe nhạc chung (Playlist hàng đợi)**: dán link YouTube để xem/nghe đồng bộ (phát/tạm dừng/tua), **thêm nhiều bài vào hàng đợi phát nối tiếp**, chuyển bài tiếp, xóa bài và đổi chế độ lặp (Tắt / Lặp hàng đợi / Lặp 1 bài).
   - **Cờ Caro 15×15**: mời bạn đấu trực tiếp trong phòng chat, tự nhận diện 5 quân thắng và đếm điểm.
+  - **Cờ Vua (Chess)**: chơi 2 người hoặc tự đánh/tập luyện trực tiếp trong phòng chat với đầy đủ luật chuẩn FIDE (chiếu, chiếu hết, nhập thành, bắt tốt qua đường, phong cấp Hậu/Xe/Tượng/Mã, đầu hàng, lật bàn và biên bản nước đi).
   - **Nối Từ & Đố Vui Nhanh**:
     - **Nối Từ**: nối cụm 2 tiếng tiếng Việt có đếm ngược (15s/20s/30s), tự kiểm tra từ trùng/sai tiếng, có chế độ tập luyện 1 người, cộng điểm thưởng cho người giữ từ cuối.
     - **Đố Vui Nhanh**: 48 câu hỏi trắc nghiệm 4 chủ đề (*Việt Nam & Đời sống*, *Khoa học & Vũ trụ*, *Đố mẹo & Giải trí*, *Công nghệ & Game*), chấm điểm theo tốc độ và bảng vàng cuối ván.

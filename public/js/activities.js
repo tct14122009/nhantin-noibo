@@ -1,6 +1,46 @@
 /* Group 3 Activities Manager: Watch Together, Cờ Caro 15x15, Shared Whiteboard */
 (() => {
   const BOARD_COLORS = ['#1C1917', '#DC4C3E', '#0F766E', '#1D4ED8', '#D97706', '#DB2777', '#16A34A'];
+  const CHESS_PIECE_NAMES_VI = { p: 'Tốt', r: 'Xe', n: 'Mã', b: 'Tượng', q: 'Hậu', k: 'Vua' };
+
+  function createChessPieceSvg(type, color, size = 34) {
+    const isWhite = color === 'w';
+    const fill = isWhite ? '#FFFDF7' : '#1F2421';
+    const stroke = isWhite ? '#292524' : '#E7E5E4';
+    const detail = isWhite ? '#292524' : '#D6D3D1';
+    const paths = {
+      p: `<circle cx="22.5" cy="14" r="5" fill="${fill}" stroke="${stroke}" stroke-width="2.2"/>
+          <path d="M16 32c0-6 2.8-10 6.5-10s6.5 4 6.5 10z" fill="${fill}" stroke="${stroke}" stroke-width="2.2" stroke-linejoin="round"/>
+          <path d="M12.5 36.5c0-2.5 4.2-4.5 10-4.5s10 2 10 4.5v1.5h-20z" fill="${fill}" stroke="${stroke}" stroke-width="2.2" stroke-linejoin="round"/>`,
+      r: `<path d="M13 11h4v3.5h3.5V11h4v3.5H28V11h4v6.5l-3 2.5v11.5l3 2.5V38H13v-4l3-2.5V20l-3-2.5z" fill="${fill}" stroke="${stroke}" stroke-width="2.2" stroke-linejoin="round"/>
+          <line x1="16" y1="20" x2="29" y2="20" stroke="${detail}" stroke-width="1.8"/>
+          <line x1="16" y1="31.5" x2="29" y2="31.5" stroke="${detail}" stroke-width="1.8"/>`,
+      n: `<path d="M13 38v-3l3-2.5c1-4.5 3-7 3-10.5-2.5 0-4.5 2-6 3l-2-2.5c1.5-5 4.5-10.5 9.5-12l1.5-3 3.5 2c4.8 1.5 7.5 6.5 7.5 14 0 4.5-1.2 7-2.5 9l1.5 2.5v3z" fill="${fill}" stroke="${stroke}" stroke-width="2.2" stroke-linejoin="round"/>
+          <circle cx="20.5" cy="17.5" r="1.4" fill="${detail}"/>
+          <path d="M13.5 34.5h18" stroke="${detail}" stroke-width="1.6"/>`,
+      b: `<circle cx="22.5" cy="9.5" r="2.6" fill="${fill}" stroke="${stroke}" stroke-width="2"/>
+          <path d="M15.5 32.5c-2.5-6.5 0.5-16.5 7-20.5 6.5 4 9.5 14 7 20.5z" fill="${fill}" stroke="${stroke}" stroke-width="2.2" stroke-linejoin="round"/>
+          <path d="M22.5 18v6M19.5 21h6" stroke="${detail}" stroke-width="2" stroke-linecap="round"/>
+          <path d="M12.5 37c2.5-2 6-3 10-3s7.5 1 10 3v1h-20z" fill="${fill}" stroke="${stroke}" stroke-width="2.2" stroke-linejoin="round"/>`,
+      q: `<path d="M10 15l4.5 15h16L35 15l-6.5 6L22.5 10l-6 11z" fill="${fill}" stroke="${stroke}" stroke-width="2.1" stroke-linejoin="round"/>
+          <circle cx="9.5" cy="13.5" r="2.2" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>
+          <circle cx="22.5" cy="8.5" r="2.2" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>
+          <circle cx="35.5" cy="13.5" r="2.2" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>
+          <path d="M13 33.5c3-2 6-2.5 9.5-2.5s6.5.5 9.5 2.5l1 4.5H12z" fill="${fill}" stroke="${stroke}" stroke-width="2.2" stroke-linejoin="round"/>`,
+      k: `<path d="M22.5 6.5v6.5M19 9.5h7" stroke="${stroke}" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M14.5 31c-4-4.5-6-11-1.5-14.5 3.5-2.8 7.8-.2 9.5 3 1.7-3.2 6-5.8 9.5-3 4.5 3.5 2.5 10-1.5 14.5z" fill="${fill}" stroke="${stroke}" stroke-width="2.2" stroke-linejoin="round"/>
+          <path d="M12.5 33.5c3-2 6.5-2.8 10-2.8s7 .8 10 2.8l1 4.5H11.5z" fill="${fill}" stroke="${stroke}" stroke-width="2.2" stroke-linejoin="round"/>
+          <path d="M22.5 19.5v9" stroke="${detail}" stroke-width="1.6"/>`,
+    };
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 45 45');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('aria-hidden', 'true');
+    svg.classList.add('chess-piece-svg');
+    svg.innerHTML = paths[type] || '';
+    return svg;
+  }
 const STREAM_ICE_CONFIG = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
@@ -68,10 +108,14 @@ const STREAM_ICE_CONFIG = {
       this.showToast = showToast;
       this.onStateChange = onStateChange;
 
-      this.currentTab = 'watch'; // 'stream' | 'watch' | 'caro' | 'games' | 'draw'
+      this.currentTab = 'watch'; // 'stream' | 'watch' | 'caro' | 'chess' | 'games' | 'draw'
       this.gameMode = 'wordchain'; // 'wordchain' | 'quiz'
       this.isOpen = false;
-      this.roomStates = new Map(); // convId -> { watch, caro, boardActive, stream, wordChain, quiz }
+      this.roomStates = new Map(); // convId -> { watch, caro, chess, boardActive, stream, wordChain, quiz }
+      this.chessSelectedSquare = null;
+      this.chessPendingPromo = null;
+      this.chessFlipped = false;
+      this.chessAutoFlippedKey = '';
       this.serverOffsetMs = 0; // serverNowMs - Date.now()
       this.gameTicker = null;
       this.myQuizSelectedOption = null;
@@ -116,6 +160,7 @@ const STREAM_ICE_CONFIG = {
         stream: document.getElementById('act-view-stream'),
         watch: document.getElementById('act-view-watch'),
         caro: document.getElementById('act-view-caro'),
+        chess: document.getElementById('act-view-chess'),
         games: document.getElementById('act-view-games'),
         draw: document.getElementById('act-view-draw'),
       };
@@ -198,6 +243,20 @@ const STREAM_ICE_CONFIG = {
       this.elCaroJoinBtn = document.getElementById('caro-join-btn');
       this.elCaroResetBtn = document.getElementById('caro-reset-btn');
       this.elCaroStartBtn = document.getElementById('caro-start-btn');
+
+      // Chess
+      this.elChessStatus = document.getElementById('chess-status');
+      this.elChessPlayers = document.getElementById('chess-players');
+      this.elChessBoard = document.getElementById('chess-board');
+      this.elChessHistory = document.getElementById('chess-history');
+      this.elChessStartBtn = document.getElementById('chess-start-btn');
+      this.elChessSoloBtn = document.getElementById('chess-solo-btn');
+      this.elChessJoinBtn = document.getElementById('chess-join-btn');
+      this.elChessFlipBtn = document.getElementById('chess-flip-btn');
+      this.elChessResignBtn = document.getElementById('chess-resign-btn');
+      this.elChessResetBtn = document.getElementById('chess-reset-btn');
+      this.elChessPromoBar = document.getElementById('chess-promo-bar');
+      this.elChessPromoChoices = document.getElementById('chess-promo-choices');
 
       this.canvas = document.getElementById('draw-canvas');
       this.ctx = this.canvas.getContext('2d');
@@ -406,6 +465,66 @@ const STREAM_ICE_CONFIG = {
         if (convId) this.getSocket()?.emit('caro:close', { conversationId: convId });
       });
 
+      // Chess controls
+      this.elChessStartBtn.addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (convId) {
+          this.chessSelectedSquare = null;
+          this.chessPendingPromo = null;
+          this.chessAutoFlippedKey = '';
+          this.getSocket()?.emit('chess:start', { conversationId: convId, solo: false });
+        }
+      });
+      this.elChessSoloBtn.addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (convId) {
+          this.chessSelectedSquare = null;
+          this.chessPendingPromo = null;
+          this.chessFlipped = false;
+          this.chessAutoFlippedKey = `${convId}:solo`;
+          this.getSocket()?.emit('chess:start', { conversationId: convId, solo: true });
+        }
+      });
+      this.elChessJoinBtn.addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (convId) {
+          this.getSocket()?.emit('chess:join', { conversationId: convId }, (res) => {
+            if (!res?.ok) this.showToast(res?.error || 'Không thể tham gia bàn Cờ Vua.', true);
+          });
+        }
+      });
+      this.elChessFlipBtn.addEventListener('click', () => {
+        this.chessFlipped = !this.chessFlipped;
+        const convId = this.getActiveConvId();
+        if (convId) this.renderChess(this.getSummary(convId).chess);
+      });
+      this.elChessResignBtn.addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (!convId) return;
+        this.getSocket()?.emit('chess:resign', { conversationId: convId }, (res) => {
+          if (res && !res.ok && res.error) this.showToast(res.error, true);
+        });
+      });
+      this.elChessResetBtn.addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (convId) {
+          this.chessSelectedSquare = null;
+          this.chessPendingPromo = null;
+          this.chessAutoFlippedKey = '';
+          this.getSocket()?.emit('chess:reset', { conversationId: convId });
+        }
+      });
+      document.getElementById('chess-close-btn').addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        this.chessSelectedSquare = null;
+        this.chessPendingPromo = null;
+        if (convId) this.getSocket()?.emit('chess:close', { conversationId: convId });
+      });
+      document.getElementById('chess-promo-cancel').addEventListener('click', () => {
+        this.chessPendingPromo = null;
+        this.elChessPromoBar.classList.add('hidden');
+      });
+
       // Whiteboard palette
       const paletteEl = document.getElementById('draw-colors');
       BOARD_COLORS.forEach((color, idx) => {
@@ -574,6 +693,7 @@ const STREAM_ICE_CONFIG = {
       this.roomStates.set(Number(convId), {
         watch: summary.watch || null,
         caro: summary.caro || null,
+        chess: summary.chess || null,
         boardActive: Boolean(summary.boardActive),
         stream: summary.stream || null,
         wordChain: summary.wordChain || null,
@@ -586,6 +706,7 @@ const STREAM_ICE_CONFIG = {
         this.roomStates.get(Number(convId)) || {
           watch: null,
           caro: null,
+          chess: null,
           boardActive: false,
           stream: null,
           wordChain: null,
@@ -735,6 +856,7 @@ const STREAM_ICE_CONFIG = {
         this.roomStates.set(convId, {
           watch: res.watch || null,
           caro: res.caro || null,
+          chess: res.chess || null,
           boardActive: Boolean(res.board?.active),
           stream: res.stream || null,
           wordChain: res.wordChain || null,
@@ -743,6 +865,7 @@ const STREAM_ICE_CONFIG = {
         if (tab === 'stream') this.renderStreamView(res.stream);
         if (tab === 'watch') this.applyWatchState(res.watch);
         if (tab === 'caro') this.renderCaro(res.caro);
+        if (tab === 'chess') this.renderChess(res.chess);
         if (tab === 'games') {
           if (!keepGameMode) {
             if (res.quiz && res.quiz.status !== 'finished') this.gameMode = 'quiz';
@@ -798,6 +921,21 @@ const STREAM_ICE_CONFIG = {
       this.roomStates.set(cid, cur);
       if (cid === this.getActiveConvId() && this.isOpen && this.currentTab === 'caro') {
         this.renderCaro(game);
+      }
+      this.onStateChange?.();
+    }
+
+    handleChessState({ conversationId, game }) {
+      const cid = Number(conversationId);
+      const cur = this.getSummary(cid);
+      cur.chess = game || null;
+      this.roomStates.set(cid, cur);
+      if (cid === this.getActiveConvId()) {
+        this.chessSelectedSquare = null;
+        this.chessPendingPromo = null;
+        if (this.isOpen && this.currentTab === 'chess') {
+          this.renderChess(game);
+        }
       }
       this.onStateChange?.();
     }
@@ -1564,7 +1702,9 @@ const STREAM_ICE_CONFIG = {
           : `Nhập 2 tiếng bắt đầu bằng "${game.nextSyllable}"...`;
       } else {
         this.elWcSubmitError.classList.add('hidden');
-        if (game.winner) {
+        if (game.endReason === 'deadend' && game.winner) {
+          this.elWcFinishedBanner.textContent = `🏆 Tuyệt đỉnh! ${game.winner.displayName} tung từ "${game.currentWord}" khiến đối thủ hết đường nối (+3 điểm thưởng)!`;
+        } else if (game.winner) {
           this.elWcFinishedBanner.textContent = `🏆 Hết giờ! ${game.winner.displayName} giữ từ "${game.currentWord}" và nhận +3 điểm thưởng!`;
         } else {
           this.elWcFinishedBanner.textContent = `⏰ Hết giờ! Chưa ai nối tiếp từ "${game.currentWord}".`;
@@ -1767,6 +1907,251 @@ const STREAM_ICE_CONFIG = {
         });
       }
       this.updateGameTimerBars();
+    }
+
+    // ---------- Cờ Vua (Chess) Rendering ----------
+    openChessPromoPicker(game, from, to) {
+      this.chessPendingPromo = { from, to };
+      this.elChessPromoChoices.innerHTML = '';
+      const color = game.turn;
+      for (const pieceType of ['q', 'r', 'b', 'n']) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-soft btn-sm chess-promo-btn';
+        btn.appendChild(createChessPieceSvg(pieceType, color, 24));
+        const span = document.createElement('span');
+        span.textContent = CHESS_PIECE_NAMES_VI[pieceType];
+        btn.appendChild(span);
+        btn.addEventListener('click', () => {
+          const convId = this.getActiveConvId();
+          this.elChessPromoBar.classList.add('hidden');
+          this.chessPendingPromo = null;
+          this.chessSelectedSquare = null;
+          if (!convId) return;
+          this.getSocket()?.emit(
+            'chess:move',
+            { conversationId: convId, from, to, promotion: pieceType },
+            (res) => {
+              if (res && !res.ok && res.error) this.showToast(res.error, true);
+            }
+          );
+        });
+        this.elChessPromoChoices.appendChild(btn);
+      }
+      this.elChessPromoBar.classList.remove('hidden');
+    }
+
+    renderChess(game) {
+      const me = this.getCurrentUser();
+      const convId = this.getActiveConvId();
+      this.elChessBoard.innerHTML = '';
+      this.elChessPlayers.innerHTML = '';
+      this.elChessHistory.innerHTML = '';
+      this.elChessPromoBar.classList.add('hidden');
+
+      if (!game) {
+        this.elChessStatus.textContent = 'Chưa có bàn Cờ Vua nào trong phòng này.';
+        this.elChessStartBtn.classList.remove('hidden');
+        this.elChessSoloBtn.classList.remove('hidden');
+        this.elChessJoinBtn.classList.add('hidden');
+        this.elChessFlipBtn.classList.add('hidden');
+        this.elChessResignBtn.classList.add('hidden');
+        this.elChessResetBtn.classList.add('hidden');
+        this.elChessHistory.innerHTML = '<div class="game-lb-empty">Tạo ván mới để bắt đầu</div>';
+        return;
+      }
+
+      const isWhite = Boolean(me && game.white?.id === me.id);
+      const isBlack = Boolean(me && game.black?.id === me.id);
+      const isMyTurn =
+        game.status === 'playing' &&
+        (game.solo ? isWhite : (game.turn === 'w' && isWhite) || (game.turn === 'b' && isBlack));
+
+      // Auto-flip once if player joins as Black in a 2-player game
+      const autoKey = `${convId}:${game.white?.id}:${game.black?.id}`;
+      if (!game.solo && isBlack && !isWhite && this.chessAutoFlippedKey !== autoKey) {
+        this.chessFlipped = true;
+        this.chessAutoFlippedKey = autoKey;
+      }
+
+      this.elChessStartBtn.classList.add('hidden');
+      this.elChessSoloBtn.classList.add('hidden');
+      this.elChessJoinBtn.classList.toggle('hidden', !(game.status === 'waiting' && !isWhite && !game.black));
+      this.elChessFlipBtn.classList.remove('hidden');
+      this.elChessResignBtn.classList.toggle('hidden', !(game.status === 'playing' && (isWhite || isBlack)));
+      this.elChessResetBtn.classList.toggle('hidden', game.status !== 'finished');
+
+      // Status text
+      if (game.status === 'waiting') {
+        this.elChessStatus.textContent = isWhite
+          ? 'Đang chờ một bạn bấm "Tham gia (Đen)"...'
+          : 'Có người mời đấu Cờ Vua! Bấm "Tham gia (Đen)" để bắt đầu.';
+      } else if (game.status === 'playing') {
+        const turnName = game.turn === 'w' ? game.white?.displayName || 'Trắng' : game.black?.displayName || 'Đen';
+        const turnLabel = game.turn === 'w' ? 'Trắng' : 'Đen';
+        const checkNote = game.inCheck ? ' · ⚠️ CHIẾU!' : '';
+        this.elChessStatus.textContent = isMyTurn
+          ? `Tới lượt BẠN (${turnLabel})${checkNote}`
+          : `Đang chờ ${turnName} (${turnLabel}) đi...${checkNote}`;
+      } else if (game.status === 'finished') {
+        if (game.winner === 'draw') {
+          this.elChessStatus.textContent = 'Ván Cờ Vua kết thúc hòa!';
+        } else {
+          const wUser = game.winner === 'w' ? game.white : game.black;
+          const wColor = game.winner === 'w' ? 'Trắng' : 'Đen';
+          const reason = game.endReason === 'resign' ? 'Đối thủ đầu hàng' : 'Chiếu hết';
+          this.elChessStatus.textContent = `🏆 ${reason}! ${wUser?.displayName || wColor} (${wColor}) thắng!`;
+        }
+      }
+
+      // Player cards with captured pieces
+      const mkPlayerCard = (color, player, score, active) => {
+        const card = document.createElement('div');
+        card.className = `chess-player${active ? ' active' : ''}`;
+        const top = document.createElement('div');
+        top.className = 'chess-player-top';
+        const badge = document.createElement('span');
+        badge.className = `chess-color-badge ${color === 'w' ? 'is-white' : 'is-black'}`;
+        badge.textContent = color === 'w' ? 'Trắng' : 'Đen';
+        const name = document.createElement('strong');
+        name.textContent = player ? player.displayName : 'Chờ đối thủ...';
+        const sc = document.createElement('span');
+        sc.className = 'caro-score';
+        sc.textContent = `${score} điểm`;
+        top.appendChild(badge);
+        top.appendChild(name);
+        top.appendChild(sc);
+        card.appendChild(top);
+
+        const capWrap = document.createElement('div');
+        capWrap.className = 'chess-captured';
+        const capColor = color === 'w' ? 'b' : 'w';
+        const capList = game.captured?.[color] || [];
+        if (capList.length === 0) {
+          const empty = document.createElement('span');
+          empty.className = 'chess-cap-empty';
+          empty.textContent = 'Chưa bắt quân';
+          capWrap.appendChild(empty);
+        } else {
+          for (const pType of capList) {
+            capWrap.appendChild(createChessPieceSvg(pType, capColor, 18));
+          }
+        }
+        card.appendChild(capWrap);
+        return card;
+      };
+
+      this.elChessPlayers.appendChild(
+        mkPlayerCard('w', game.white, game.scores?.w || 0, game.status === 'playing' && game.turn === 'w')
+      );
+      this.elChessPlayers.appendChild(
+        mkPlayerCard('b', game.black, game.scores?.b || 0, game.status === 'playing' && game.turn === 'b')
+      );
+
+      // Legal destinations map for selected square
+      const selectedMoves =
+        this.chessSelectedSquare && isMyTurn ? game.legalMoves?.[this.chessSelectedSquare] || [] : [];
+      const legalMap = new Map(selectedMoves.map((m) => [m.to, m]));
+
+      const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+      const rowOrder = this.chessFlipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
+      const colOrder = this.chessFlipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
+
+      rowOrder.forEach((rIdx, visRow) => {
+        colOrder.forEach((cIdx, visCol) => {
+          const sq = `${files[cIdx]}${8 - rIdx}`;
+          const cell = game.board?.[rIdx]?.[cIdx] || null;
+          const isLight = (rIdx + cIdx) % 2 === 0;
+
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `chess-sq ${isLight ? 'light' : 'dark'}`;
+          if (this.chessSelectedSquare === sq) btn.classList.add('selected');
+          if (game.lastMove && (game.lastMove.from === sq || game.lastMove.to === sq)) {
+            btn.classList.add('last-move');
+          }
+          if (game.checkSquare && game.checkSquare === sq) {
+            btn.classList.add('in-check');
+          }
+
+          const legalTarget = legalMap.get(sq);
+          if (legalTarget) {
+            btn.classList.add(legalTarget.isCapture || cell ? 'legal-capture' : 'legal-dot');
+          }
+
+          if (cell) {
+            btn.appendChild(createChessPieceSvg(cell.type, cell.color, 36));
+          }
+
+          if (visCol === 0) {
+            const rankLbl = document.createElement('span');
+            rankLbl.className = 'chess-coord-rank';
+            rankLbl.textContent = String(8 - rIdx);
+            btn.appendChild(rankLbl);
+          }
+          if (visRow === 7) {
+            const fileLbl = document.createElement('span');
+            fileLbl.className = 'chess-coord-file';
+            fileLbl.textContent = files[cIdx];
+            btn.appendChild(fileLbl);
+          }
+
+          btn.setAttribute('aria-label', cell ? `${sq} ${CHESS_PIECE_NAMES_VI[cell.type] || ''}` : sq);
+          btn.addEventListener('click', () => {
+            if (game.status !== 'playing' || !isMyTurn) return;
+            if (this.chessSelectedSquare === sq) {
+              this.chessSelectedSquare = null;
+              this.renderChess(game);
+              return;
+            }
+            if (legalTarget) {
+              if (legalTarget.isPromotion) {
+                this.openChessPromoPicker(game, this.chessSelectedSquare, sq);
+                return;
+              }
+              const fromSq = this.chessSelectedSquare;
+              this.chessSelectedSquare = null;
+              this.getSocket()?.emit('chess:move', { conversationId: convId, from: fromSq, to: sq }, (res) => {
+                if (res && !res.ok && res.error) this.showToast(res.error, true);
+              });
+              return;
+            }
+            if (cell && cell.color === game.turn) {
+              this.chessSelectedSquare = sq;
+              this.renderChess(game);
+            } else {
+              this.chessSelectedSquare = null;
+              this.renderChess(game);
+            }
+          });
+          this.elChessBoard.appendChild(btn);
+        });
+      });
+
+      // Move history formatted in pairs (1. e4 e5)
+      const hist = game.moveHistory || [];
+      if (hist.length === 0) {
+        this.elChessHistory.innerHTML = '<div class="game-lb-empty">Chưa có nước đi nào</div>';
+      } else {
+        for (let i = 0; i < hist.length; i += 2) {
+          const row = document.createElement('div');
+          row.className = 'chess-hist-row';
+          const num = document.createElement('span');
+          num.className = 'chess-hist-num';
+          num.textContent = `${Math.floor(i / 2) + 1}.`;
+          const wMove = document.createElement('span');
+          wMove.className = 'chess-hist-move';
+          wMove.textContent = hist[i] || '';
+          const bMove = document.createElement('span');
+          bMove.className = 'chess-hist-move';
+          bMove.textContent = hist[i + 1] || '';
+          row.appendChild(num);
+          row.appendChild(wMove);
+          row.appendChild(bMove);
+          this.elChessHistory.appendChild(row);
+        }
+        this.elChessHistory.scrollTop = this.elChessHistory.scrollHeight;
+      }
     }
   }
 

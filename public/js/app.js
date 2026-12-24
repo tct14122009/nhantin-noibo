@@ -728,6 +728,7 @@
     // Group 3 Activity events
     socket.on('watch:state', (payload) => activityManager?.handleWatchState(payload));
     socket.on('caro:state', (payload) => activityManager?.handleCaroState(payload));
+    socket.on('chess:state', (payload) => activityManager?.handleChessState(payload));
     socket.on('wordchain:state', (payload) => activityManager?.handleWordChainState(payload));
     socket.on('quiz:state', (payload) => activityManager?.handleQuizState(payload));
     socket.on('draw:state', (payload) => activityManager?.handleDrawState(payload));
@@ -1053,6 +1054,7 @@
       });
     }
     if (sum.caro) active.push({ tab: 'caro', label: '⭕ Ván Cờ Caro' });
+    if (sum.chess) active.push({ tab: 'chess', label: '♟️ Ván Cờ Vua' });
     if (sum.wordChain && sum.wordChain.status === 'playing') {
       active.push({ tab: 'games', gameMode: 'wordchain', label: `🔤 Nối Từ ("${sum.wordChain.currentWord}")` });
     }
