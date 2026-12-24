@@ -1,143 +1,200 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
+const { Pool } = require('pg');
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'chat.db');
-fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+const isPostgres = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.trim());
 
-const db = new DatabaseSync(DB_PATH);
+let pgPool = null;
+let sqliteDb = null;
+let initPromise = null;
 
-db.exec(`
-  PRAGMA journal_mode = WAL;
-  PRAGMA foreign_keys = ON;
-
-  CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    username TEXT UNIQUE NOT NULL,
-    display_name TEXT NOT NULL,
-    password_hash TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('admin','member')),
-    avatar_color TEXT NOT NULL,
-    avatar_url TEXT NOT NULL DEFAULT '',
-    status_text TEXT NOT NULL DEFAULT '',
-    is_active INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-
-  CREATE TABLE IF NOT EXISTS conversations (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    type TEXT NOT NULL CHECK(type IN ('dm','group')),
-    name TEXT,
-    theme_id TEXT NOT NULL DEFAULT 'default',
-    wallpaper_url TEXT NOT NULL DEFAULT '',
-    created_by INTEGER REFERENCES users(id),
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-
-  CREATE TABLE IF NOT EXISTS conversation_members (
-    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    member_role TEXT NOT NULL DEFAULT 'member' CHECK(member_role IN ('owner','member')),
-    nickname TEXT NOT NULL DEFAULT '',
-    last_read_message_id INTEGER NOT NULL DEFAULT 0,
-    joined_at TEXT NOT NULL DEFAULT (datetime('now')),
-    PRIMARY KEY (conversation_id, user_id)
-  );
-
-  CREATE TABLE IF NOT EXISTS messages (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-    sender_id INTEGER NOT NULL REFERENCES users(id),
-    content TEXT NOT NULL DEFAULT '',
-    msg_type TEXT NOT NULL DEFAULT 'text' CHECK(msg_type IN ('text','image','file','audio','sticker','poll','system','call')),
-    file_url TEXT,
-    file_name TEXT,
-    file_size INTEGER,
-    reply_to_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
-    is_deleted INTEGER NOT NULL DEFAULT 0,
-    edited_at TEXT,
-    is_pinned INTEGER NOT NULL DEFAULT 0,
-    pinned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    pinned_at TEXT,
-    ttl_seconds INTEGER,
-    expires_at TEXT,
-    is_expired INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-
-  CREATE TABLE IF NOT EXISTS message_reactions (
-    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    emoji TEXT NOT NULL,
-    PRIMARY KEY (message_id, user_id, emoji)
-  );
-
-  CREATE TABLE IF NOT EXISTS polls (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    message_id INTEGER UNIQUE NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-    question TEXT NOT NULL,
-    options_json TEXT NOT NULL,
-    allow_multiple INTEGER NOT NULL DEFAULT 0,
-    created_by INTEGER NOT NULL REFERENCES users(id),
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-
-  CREATE TABLE IF NOT EXISTS poll_votes (
-    poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
-    option_index INTEGER NOT NULL,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    PRIMARY KEY (poll_id, option_index, user_id)
-  );
-
-  CREATE TABLE IF NOT EXISTS custom_stickers (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    label TEXT NOT NULL,
-    image_url TEXT NOT NULL,
-    created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-
-  CREATE INDEX IF NOT EXISTS idx_messages_conv_id ON messages(conversation_id, id);
-  CREATE INDEX IF NOT EXISTS idx_conv_members_user ON conversation_members(user_id);
-  CREATE INDEX IF NOT EXISTS idx_polls_conv_id ON polls(conversation_id);
-`);
-
-function getTableColumns(tableName) {
-  return new Set(db.prepare(`PRAGMA table_info(${tableName})`).all().map((c) => c.name));
+function nowUtc() {
+  return new Date().toISOString().replace('T', ' ').slice(0, 19);
 }
 
-function runMigrations() {
-  // users.avatar_url
-  const userCols = getTableColumns('users');
+function toPgSql(sql) {
+  let out = '';
+  let paramIdx = 0;
+  let inSingleQuote = false;
+
+  for (let i = 0; i < sql.length; i += 1) {
+    const ch = sql[i];
+    if (ch === "'") {
+      out += ch;
+      if (inSingleQuote && sql[i + 1] === "'") {
+        out += "'";
+        i += 1;
+      } else {
+        inSingleQuote = !inSingleQuote;
+      }
+      continue;
+    }
+    if (ch === '?' && !inSingleQuote) {
+      paramIdx += 1;
+      out += `$${paramIdx}`;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function shouldUsePgSsl(connStr) {
+  if (/sslmode=disable/i.test(connStr)) return false;
+  if (/localhost|127\.0\.0\.1/i.test(connStr)) return false;
+  return true;
+}
+
+async function initPostgres() {
+  const connStr = process.env.DATABASE_URL.trim();
+  pgPool = new Pool({
+    connectionString: connStr,
+    ssl: shouldUsePgSsl(connStr) ? { rejectUnauthorized: false } : false,
+    max: 10,
+  });
+
+  await pgPool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY,
+      username TEXT UNIQUE NOT NULL,
+      display_name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('admin','member')),
+      avatar_color TEXT NOT NULL,
+      avatar_url TEXT NOT NULL DEFAULT '',
+      status_text TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE TABLE IF NOT EXISTS conversations (
+      id SERIAL PRIMARY KEY,
+      type TEXT NOT NULL CHECK(type IN ('dm','group')),
+      name TEXT,
+      theme_id TEXT NOT NULL DEFAULT 'default',
+      wallpaper_url TEXT NOT NULL DEFAULT '',
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      updated_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE TABLE IF NOT EXISTS conversation_members (
+      conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      member_role TEXT NOT NULL DEFAULT 'member' CHECK(member_role IN ('owner','member')),
+      nickname TEXT NOT NULL DEFAULT '',
+      last_read_message_id INTEGER NOT NULL DEFAULT 0,
+      joined_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      PRIMARY KEY (conversation_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id SERIAL PRIMARY KEY,
+      conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      content TEXT NOT NULL DEFAULT '',
+      msg_type TEXT NOT NULL DEFAULT 'text' CHECK(msg_type IN ('text','image','file','audio','sticker','poll','system','call')),
+      file_url TEXT,
+      file_name TEXT,
+      file_size INTEGER,
+      reply_to_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+      is_deleted INTEGER NOT NULL DEFAULT 0,
+      edited_at TEXT,
+      is_pinned INTEGER NOT NULL DEFAULT 0,
+      pinned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      pinned_at TEXT,
+      ttl_seconds INTEGER,
+      expires_at TEXT,
+      is_expired INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE TABLE IF NOT EXISTS message_reactions (
+      message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      emoji TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      PRIMARY KEY (message_id, user_id, emoji)
+    );
+
+    CREATE TABLE IF NOT EXISTS polls (
+      id SERIAL PRIMARY KEY,
+      message_id INTEGER UNIQUE NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      question TEXT NOT NULL,
+      options_json TEXT NOT NULL,
+      allow_multiple INTEGER NOT NULL DEFAULT 0,
+      created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE TABLE IF NOT EXISTS poll_votes (
+      poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+      option_index INTEGER NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      PRIMARY KEY (poll_id, option_index, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS custom_stickers (
+      id SERIAL PRIMARY KEY,
+      label TEXT NOT NULL,
+      image_url TEXT NOT NULL,
+      created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE TABLE IF NOT EXISTS stored_files (
+      filename TEXT PRIMARY KEY,
+      original_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      data BYTEA NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_messages_conv_id ON messages(conversation_id, id);
+    CREATE INDEX IF NOT EXISTS idx_conv_members_user ON conversation_members(user_id);
+    CREATE INDEX IF NOT EXISTS idx_polls_conv_id ON polls(conversation_id);
+    CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(is_deleted, expires_at);
+  `);
+}
+
+function getSqliteTableColumns(tableName) {
+  return new Set(sqliteDb.prepare(`PRAGMA table_info(${tableName})`).all().map((c) => c.name));
+}
+
+function runSqliteMigrations() {
+  const userCols = getSqliteTableColumns('users');
   if (!userCols.has('avatar_url')) {
-    db.exec("ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
+    sqliteDb.exec("ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
   }
 
-  // conversation_members.nickname
-  const memberCols = getTableColumns('conversation_members');
+  const memberCols = getSqliteTableColumns('conversation_members');
   if (!memberCols.has('nickname')) {
-    db.exec("ALTER TABLE conversation_members ADD COLUMN nickname TEXT NOT NULL DEFAULT ''");
+    sqliteDb.exec("ALTER TABLE conversation_members ADD COLUMN nickname TEXT NOT NULL DEFAULT ''");
   }
 
-  // conversations.theme_id & wallpaper_url
-  const convCols = getTableColumns('conversations');
+  const convCols = getSqliteTableColumns('conversations');
   if (!convCols.has('theme_id')) {
-    db.exec("ALTER TABLE conversations ADD COLUMN theme_id TEXT NOT NULL DEFAULT 'default'");
+    sqliteDb.exec("ALTER TABLE conversations ADD COLUMN theme_id TEXT NOT NULL DEFAULT 'default'");
   }
   if (!convCols.has('wallpaper_url')) {
-    db.exec("ALTER TABLE conversations ADD COLUMN wallpaper_url TEXT NOT NULL DEFAULT ''");
+    sqliteDb.exec("ALTER TABLE conversations ADD COLUMN wallpaper_url TEXT NOT NULL DEFAULT ''");
   }
 
-  // Rebuild messages table if legacy CHECK constraint lacks audio/sticker/poll
-  const msgMeta = db
+  const reactCols = getSqliteTableColumns('message_reactions');
+  if (reactCols.size > 0 && !reactCols.has('created_at')) {
+    sqliteDb.exec("ALTER TABLE message_reactions ADD COLUMN created_at TEXT NOT NULL DEFAULT ''");
+  }
+
+  const msgMeta = sqliteDb
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages'")
     .get();
   const msgSql = msgMeta?.sql || '';
   if (msgSql && (!msgSql.includes("'audio'") || !msgSql.includes("'sticker'") || !msgSql.includes("'poll'"))) {
-    const existingCols = getTableColumns('messages');
+    const existingCols = getSqliteTableColumns('messages');
     const editedExpr = existingCols.has('edited_at') ? 'edited_at' : 'NULL';
     const isPinnedExpr = existingCols.has('is_pinned') ? 'is_pinned' : '0';
     const pinnedByExpr = existingCols.has('pinned_by') ? 'pinned_by' : 'NULL';
@@ -146,10 +203,10 @@ function runMigrations() {
     const expiresExpr = existingCols.has('expires_at') ? 'expires_at' : 'NULL';
     const isExpiredExpr = existingCols.has('is_expired') ? 'is_expired' : '0';
 
-    db.exec('PRAGMA foreign_keys = OFF;');
-    db.exec('BEGIN;');
+    sqliteDb.exec('PRAGMA foreign_keys = OFF;');
+    sqliteDb.exec('BEGIN;');
     try {
-      db.exec(`
+      sqliteDb.exec(`
         DROP TABLE IF EXISTS messages_new;
         CREATE TABLE messages_new (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -187,105 +244,305 @@ function runMigrations() {
         ALTER TABLE messages_new RENAME TO messages;
         CREATE INDEX IF NOT EXISTS idx_messages_conv_id ON messages(conversation_id, id);
       `);
-      db.exec('COMMIT;');
+      sqliteDb.exec('COMMIT;');
     } catch (err) {
-      db.exec('ROLLBACK;');
+      sqliteDb.exec('ROLLBACK;');
       throw err;
     } finally {
-      db.exec('PRAGMA foreign_keys = ON;');
+      sqliteDb.exec('PRAGMA foreign_keys = ON;');
     }
   } else {
-    const msgCols = getTableColumns('messages');
+    const msgCols = getSqliteTableColumns('messages');
     if (!msgCols.has('edited_at')) {
-      db.exec('ALTER TABLE messages ADD COLUMN edited_at TEXT');
+      sqliteDb.exec('ALTER TABLE messages ADD COLUMN edited_at TEXT');
     }
     if (!msgCols.has('is_pinned')) {
-      db.exec('ALTER TABLE messages ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0');
+      sqliteDb.exec('ALTER TABLE messages ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0');
     }
     if (!msgCols.has('pinned_by')) {
-      db.exec('ALTER TABLE messages ADD COLUMN pinned_by INTEGER REFERENCES users(id) ON DELETE SET NULL');
+      sqliteDb.exec('ALTER TABLE messages ADD COLUMN pinned_by INTEGER REFERENCES users(id) ON DELETE SET NULL');
     }
     if (!msgCols.has('pinned_at')) {
-      db.exec('ALTER TABLE messages ADD COLUMN pinned_at TEXT');
+      sqliteDb.exec('ALTER TABLE messages ADD COLUMN pinned_at TEXT');
     }
     if (!msgCols.has('ttl_seconds')) {
-      db.exec('ALTER TABLE messages ADD COLUMN ttl_seconds INTEGER');
+      sqliteDb.exec('ALTER TABLE messages ADD COLUMN ttl_seconds INTEGER');
     }
     if (!msgCols.has('expires_at')) {
-      db.exec('ALTER TABLE messages ADD COLUMN expires_at TEXT');
+      sqliteDb.exec('ALTER TABLE messages ADD COLUMN expires_at TEXT');
     }
     if (!msgCols.has('is_expired')) {
-      db.exec('ALTER TABLE messages ADD COLUMN is_expired INTEGER NOT NULL DEFAULT 0');
+      sqliteDb.exec('ALTER TABLE messages ADD COLUMN is_expired INTEGER NOT NULL DEFAULT 0');
     }
   }
 
-  db.exec('CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(is_deleted, expires_at)');
+  sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(is_deleted, expires_at)');
 }
 
-runMigrations();
+function initSqlite() {
+  const { DatabaseSync } = require('node:sqlite');
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  sqliteDb = new DatabaseSync(DB_PATH);
 
+  sqliteDb.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT UNIQUE NOT NULL,
+      display_name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('admin','member')),
+      avatar_color TEXT NOT NULL,
+      avatar_url TEXT NOT NULL DEFAULT '',
+      status_text TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS conversations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      type TEXT NOT NULL CHECK(type IN ('dm','group')),
+      name TEXT,
+      theme_id TEXT NOT NULL DEFAULT 'default',
+      wallpaper_url TEXT NOT NULL DEFAULT '',
+      created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS conversation_members (
+      conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      member_role TEXT NOT NULL DEFAULT 'member' CHECK(member_role IN ('owner','member')),
+      nickname TEXT NOT NULL DEFAULT '',
+      last_read_message_id INTEGER NOT NULL DEFAULT 0,
+      joined_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (conversation_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      sender_id INTEGER NOT NULL REFERENCES users(id),
+      content TEXT NOT NULL DEFAULT '',
+      msg_type TEXT NOT NULL DEFAULT 'text' CHECK(msg_type IN ('text','image','file','audio','sticker','poll','system','call')),
+      file_url TEXT,
+      file_name TEXT,
+      file_size INTEGER,
+      reply_to_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+      is_deleted INTEGER NOT NULL DEFAULT 0,
+      edited_at TEXT,
+      is_pinned INTEGER NOT NULL DEFAULT 0,
+      pinned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      pinned_at TEXT,
+      ttl_seconds INTEGER,
+      expires_at TEXT,
+      is_expired INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS message_reactions (
+      message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      emoji TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (message_id, user_id, emoji)
+    );
+
+    CREATE TABLE IF NOT EXISTS polls (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      message_id INTEGER UNIQUE NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      question TEXT NOT NULL,
+      options_json TEXT NOT NULL,
+      allow_multiple INTEGER NOT NULL DEFAULT 0,
+      created_by INTEGER NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS poll_votes (
+      poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+      option_index INTEGER NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (poll_id, option_index, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS custom_stickers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      label TEXT NOT NULL,
+      image_url TEXT NOT NULL,
+      created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS stored_files (
+      filename TEXT PRIMARY KEY,
+      original_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      data BLOB NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_messages_conv_id ON messages(conversation_id, id);
+    CREATE INDEX IF NOT EXISTS idx_conv_members_user ON conversation_members(user_id);
+    CREATE INDEX IF NOT EXISTS idx_polls_conv_id ON polls(conversation_id);
+  `);
+
+  runSqliteMigrations();
+}
+
+async function initDb() {
+  if (!initPromise) {
+    initPromise = (async () => {
+      if (isPostgres) {
+        await initPostgres();
+      } else {
+        initSqlite();
+      }
+    })();
+  }
+  return initPromise;
+}
+
+async function closeDb() {
+  initPromise = null;
+  if (pgPool) {
+    await pgPool.end();
+    pgPool = null;
+  }
+  if (sqliteDb) {
+    sqliteDb.close();
+    sqliteDb = null;
+  }
+}
+
+async function queryGet(sql, params = []) {
+  if (isPostgres) {
+    const res = await pgPool.query(toPgSql(sql), params);
+    return res.rows[0] || undefined;
+  }
+  return sqliteDb.prepare(sql).get(...params);
+}
+
+async function queryAll(sql, params = []) {
+  if (isPostgres) {
+    const res = await pgPool.query(toPgSql(sql), params);
+    return res.rows;
+  }
+  return sqliteDb.prepare(sql).all(...params);
+}
+
+async function queryRun(sql, params = []) {
+  if (isPostgres) {
+    const res = await pgPool.query(toPgSql(sql), params);
+    return { changes: Number(res.rowCount || 0), lastInsertRowid: null };
+  }
+  const res = sqliteDb.prepare(sql).run(...params);
+  return { changes: Number(res.changes || 0), lastInsertRowid: Number(res.lastInsertRowid) };
+}
+
+async function insertReturningId(sql, params = []) {
+  if (isPostgres) {
+    const pgSql = `${toPgSql(sql)} RETURNING id`;
+    const res = await pgPool.query(pgSql, params);
+    return Number(res.rows[0].id);
+  }
+  const res = sqliteDb.prepare(sql).run(...params);
+  return Number(res.lastInsertRowid);
+}
+
+// ---------- File Storage ----------
+async function saveStoredFile({ filename, originalName, mimeType, size, data }) {
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+  await queryRun(
+    'INSERT INTO stored_files (filename, original_name, mime_type, size, data, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [filename, originalName, mimeType, Number(size), buf, nowUtc()]
+  );
+}
+
+async function getStoredFile(filename) {
+  const row = await queryGet('SELECT * FROM stored_files WHERE filename = ?', [filename]);
+  if (!row) return null;
+  return {
+    filename: row.filename,
+    originalName: row.original_name,
+    mimeType: row.mime_type,
+    size: Number(row.size),
+    data: Buffer.from(row.data),
+    createdAt: row.created_at,
+  };
+}
+
+// ---------- Domain Helpers ----------
 function sanitizeUser(row) {
   if (!row) return null;
   return {
-    id: row.id,
+    id: Number(row.id),
     username: row.username,
     displayName: row.display_name,
     role: row.role,
     avatarColor: row.avatar_color,
     avatarUrl: row.avatar_url || '',
     statusText: row.status_text || '',
-    isActive: row.is_active === 1,
+    isActive: Number(row.is_active) === 1,
     createdAt: row.created_at,
   };
 }
 
-function getUserById(id) {
-  return db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+async function getUserById(id) {
+  return queryGet('SELECT * FROM users WHERE id = ?', [Number(id)]);
 }
 
-function ensureGeneralGroup(creatorId) {
-  const existing = db
-    .prepare("SELECT id FROM conversations WHERE type = 'group' AND name = 'Phòng Chung' ORDER BY id ASC LIMIT 1")
-    .get();
-  if (existing) return existing.id;
+async function ensureGeneralGroup(creatorId) {
+  const existing = await queryGet(
+    "SELECT id FROM conversations WHERE type = 'group' AND name = 'Phòng Chung' ORDER BY id ASC LIMIT 1"
+  );
+  if (existing) return Number(existing.id);
 
-  const res = db
-    .prepare("INSERT INTO conversations (type, name, created_by) VALUES ('group', 'Phòng Chung', ?)")
-    .run(creatorId);
-  return Number(res.lastInsertRowid);
+  const ts = nowUtc();
+  return insertReturningId(
+    "INSERT INTO conversations (type, name, created_by, created_at, updated_at) VALUES ('group', 'Phòng Chung', ?, ?, ?)",
+    [Number(creatorId), ts, ts]
+  );
 }
 
-function isConversationMember(conversationId, userId) {
-  const row = db
-    .prepare('SELECT 1 AS ok FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
-    .get(conversationId, userId);
+async function isConversationMember(conversationId, userId) {
+  const row = await queryGet(
+    'SELECT 1 AS ok FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+    [Number(conversationId), Number(userId)]
+  );
   return Boolean(row);
 }
 
-function getConversationMemberIds(conversationId) {
-  return db
-    .prepare('SELECT user_id FROM conversation_members WHERE conversation_id = ?')
-    .all(conversationId)
-    .map((r) => r.user_id);
+async function getConversationMemberIds(conversationId) {
+  const rows = await queryAll(
+    'SELECT user_id FROM conversation_members WHERE conversation_id = ?',
+    [Number(conversationId)]
+  );
+  return rows.map((r) => Number(r.user_id));
 }
 
-function getMemberNickname(conversationId, userId) {
-  const row = db
-    .prepare('SELECT nickname FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
-    .get(conversationId, userId);
+async function getMemberNickname(conversationId, userId) {
+  const row = await queryGet(
+    'SELECT nickname FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+    [Number(conversationId), Number(userId)]
+  );
   return row?.nickname || '';
 }
 
-function getMessageReactions(messageId) {
-  const rows = db
-    .prepare('SELECT emoji, user_id FROM message_reactions WHERE message_id = ? ORDER BY rowid ASC')
-    .all(messageId);
+async function getMessageReactions(messageId) {
+  const rows = await queryAll(
+    'SELECT emoji, user_id FROM message_reactions WHERE message_id = ? ORDER BY created_at ASC, emoji ASC',
+    [Number(messageId)]
+  );
   const grouped = new Map();
   for (const r of rows) {
-    if (!grouped.has(r.emoji)) {
-      grouped.set(r.emoji, []);
-    }
-    grouped.get(r.emoji).push(r.user_id);
+    if (!grouped.has(r.emoji)) grouped.set(r.emoji, []);
+    grouped.get(r.emoji).push(Number(r.user_id));
   }
   return Array.from(grouped.entries()).map(([emoji, userIds]) => ({
     emoji,
@@ -294,8 +551,8 @@ function getMessageReactions(messageId) {
   }));
 }
 
-function getPollByMessageId(messageId) {
-  const poll = db.prepare('SELECT * FROM polls WHERE message_id = ?').get(messageId);
+async function getPollByMessageId(messageId) {
+  const poll = await queryGet('SELECT * FROM polls WHERE message_id = ?', [Number(messageId)]);
   if (!poll) return null;
 
   let optionTexts = [];
@@ -305,14 +562,16 @@ function getPollByMessageId(messageId) {
     optionTexts = [];
   }
 
-  const votes = db
-    .prepare('SELECT option_index, user_id FROM poll_votes WHERE poll_id = ? ORDER BY created_at ASC')
-    .all(poll.id);
+  const votes = await queryAll(
+    'SELECT option_index, user_id FROM poll_votes WHERE poll_id = ? ORDER BY created_at ASC',
+    [Number(poll.id)]
+  );
 
   const byOption = new Map();
   for (const v of votes) {
-    if (!byOption.has(v.option_index)) byOption.set(v.option_index, []);
-    byOption.get(v.option_index).push(v.user_id);
+    const idx = Number(v.option_index);
+    if (!byOption.has(idx)) byOption.set(idx, []);
+    byOption.get(idx).push(Number(v.user_id));
   }
 
   const options = optionTexts.map((text, index) => {
@@ -320,56 +579,56 @@ function getPollByMessageId(messageId) {
     return { index, text, count: userIds.length, userIds };
   });
 
-  const uniqueVoters = new Set(votes.map((v) => v.user_id));
+  const uniqueVoters = new Set(votes.map((v) => Number(v.user_id)));
 
   return {
-    id: poll.id,
-    messageId: poll.message_id,
-    conversationId: poll.conversation_id,
+    id: Number(poll.id),
+    messageId: Number(poll.message_id),
+    conversationId: Number(poll.conversation_id),
     question: poll.question,
-    allowMultiple: poll.allow_multiple === 1,
-    createdBy: poll.created_by,
+    allowMultiple: Number(poll.allow_multiple) === 1,
+    createdBy: Number(poll.created_by),
     options,
     totalVotes: votes.length,
     voterCount: uniqueVoters.size,
   };
 }
 
-function formatMessage(msgRow) {
+async function formatMessage(msgRow) {
   if (!msgRow) return null;
-  const sender = getUserById(msgRow.sender_id);
-  const nickname = getMemberNickname(msgRow.conversation_id, msgRow.sender_id);
+  const sender = await getUserById(msgRow.sender_id);
+  const nickname = await getMemberNickname(msgRow.conversation_id, msgRow.sender_id);
 
   let replyTo = null;
   if (msgRow.reply_to_id) {
-    const replyRow = db
-      .prepare(
-        `SELECT m.id, m.conversation_id, m.sender_id, m.content, m.msg_type, m.is_deleted, u.display_name
-         FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.id = ?`
-      )
-      .get(msgRow.reply_to_id);
+    const replyRow = await queryGet(
+      `SELECT m.id, m.conversation_id, m.sender_id, m.content, m.msg_type, m.is_deleted, u.display_name
+       FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.id = ?`,
+      [Number(msgRow.reply_to_id)]
+    );
     if (replyRow) {
-      const replyNick = getMemberNickname(replyRow.conversation_id, replyRow.sender_id);
+      const replyNick = await getMemberNickname(replyRow.conversation_id, replyRow.sender_id);
       replyTo = {
-        id: replyRow.id,
+        id: Number(replyRow.id),
         senderName: replyNick || replyRow.display_name,
-        content: replyRow.is_deleted ? 'Tin nhắn đã bị thu hồi' : replyRow.content,
+        content: Number(replyRow.is_deleted) === 1 ? 'Tin nhắn đã bị thu hồi' : replyRow.content,
         msgType: replyRow.msg_type,
-        isDeleted: replyRow.is_deleted === 1,
+        isDeleted: Number(replyRow.is_deleted) === 1,
       };
     }
   }
 
-  const isDeleted = msgRow.is_deleted === 1;
+  const isDeleted = Number(msgRow.is_deleted) === 1;
   const effectiveName = sender ? nickname || sender.display_name : 'Người dùng';
+  const msgId = Number(msgRow.id);
 
   return {
-    id: msgRow.id,
-    conversationId: msgRow.conversation_id,
-    senderId: msgRow.sender_id,
+    id: msgId,
+    conversationId: Number(msgRow.conversation_id),
+    senderId: Number(msgRow.sender_id),
     sender: sender
       ? {
-          id: sender.id,
+          id: Number(sender.id),
           username: sender.username,
           displayName: effectiveName,
           originalName: sender.display_name,
@@ -379,7 +638,7 @@ function formatMessage(msgRow) {
           role: sender.role,
         }
       : {
-          id: msgRow.sender_id,
+          id: Number(msgRow.sender_id),
           username: 'unknown',
           displayName: 'Người dùng',
           originalName: 'Người dùng',
@@ -392,53 +651,52 @@ function formatMessage(msgRow) {
     msgType: msgRow.msg_type,
     fileUrl: isDeleted ? null : msgRow.file_url,
     fileName: isDeleted ? null : msgRow.file_name,
-    fileSize: isDeleted ? null : msgRow.file_size,
-    replyToId: msgRow.reply_to_id,
+    fileSize: isDeleted ? null : msgRow.file_size !== null ? Number(msgRow.file_size) : null,
+    replyToId: msgRow.reply_to_id !== null && msgRow.reply_to_id !== undefined ? Number(msgRow.reply_to_id) : null,
     replyTo,
     isDeleted,
     editedAt: msgRow.edited_at || null,
-    isPinned: !isDeleted && msgRow.is_pinned === 1,
-    pinnedBy: msgRow.pinned_by || null,
+    isPinned: !isDeleted && Number(msgRow.is_pinned) === 1,
+    pinnedBy: msgRow.pinned_by !== null && msgRow.pinned_by !== undefined ? Number(msgRow.pinned_by) : null,
     pinnedAt: msgRow.pinned_at || null,
-    ttlSeconds: msgRow.ttl_seconds || null,
+    ttlSeconds: msgRow.ttl_seconds !== null && msgRow.ttl_seconds !== undefined ? Number(msgRow.ttl_seconds) : null,
     expiresAt: isDeleted ? null : msgRow.expires_at || null,
-    isExpired: msgRow.is_expired === 1,
-    poll: !isDeleted && msgRow.msg_type === 'poll' ? getPollByMessageId(msgRow.id) : null,
-    reactions: isDeleted ? [] : getMessageReactions(msgRow.id),
+    isExpired: Number(msgRow.is_expired) === 1,
+    poll: !isDeleted && msgRow.msg_type === 'poll' ? await getPollByMessageId(msgId) : null,
+    reactions: isDeleted ? [] : await getMessageReactions(msgId),
     createdAt: msgRow.created_at,
   };
 }
 
-function getPinnedMessages(conversationId) {
-  const rows = db
-    .prepare(
-      `SELECT * FROM messages
-       WHERE conversation_id = ? AND is_pinned = 1 AND is_deleted = 0
-       ORDER BY pinned_at DESC, id DESC
-       LIMIT 20`
-    )
-    .all(conversationId);
-  return rows.map(formatMessage);
+async function getPinnedMessages(conversationId) {
+  const rows = await queryAll(
+    `SELECT * FROM messages
+     WHERE conversation_id = ? AND is_pinned = 1 AND is_deleted = 0
+     ORDER BY pinned_at DESC, id DESC
+     LIMIT 20`,
+    [Number(conversationId)]
+  );
+  return Promise.all(rows.map(formatMessage));
 }
 
-function getConversationDetail(conversationId, viewerUserId) {
-  const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId);
+async function getConversationDetail(conversationId, viewerUserId) {
+  const convId = Number(conversationId);
+  const viewerId = Number(viewerUserId);
+  const conv = await queryGet('SELECT * FROM conversations WHERE id = ?', [convId]);
   if (!conv) return null;
 
-  const memberRows = db
-    .prepare(
-      `SELECT u.id, u.username, u.display_name, u.role, u.avatar_color, u.avatar_url, u.status_text, u.is_active,
-              cm.member_role, cm.nickname, cm.last_read_message_id, cm.joined_at
-       FROM conversation_members cm
-       JOIN users u ON u.id = cm.user_id
-       WHERE cm.conversation_id = ?
-       ORDER BY CASE cm.member_role WHEN 'owner' THEN 0 ELSE 1 END, u.display_name COLLATE NOCASE ASC`
-    )
-    .all(conversationId);
+  const memberRows = await queryAll(
+    `SELECT u.id, u.username, u.display_name, u.role, u.avatar_color, u.avatar_url, u.status_text, u.is_active,
+            cm.member_role, cm.nickname, cm.last_read_message_id, cm.joined_at
+     FROM conversation_members cm
+     JOIN users u ON u.id = cm.user_id
+     WHERE cm.conversation_id = ?
+     ORDER BY CASE cm.member_role WHEN 'owner' THEN 0 ELSE 1 END, LOWER(u.display_name) ASC`,
+    [convId]
+  );
 
-  const viewerMembership = memberRows.find((m) => m.id === viewerUserId);
   const members = memberRows.map((m) => ({
-    id: m.id,
+    id: Number(m.id),
     username: m.username,
     displayName: m.display_name,
     nickname: m.nickname || '',
@@ -446,113 +704,143 @@ function getConversationDetail(conversationId, viewerUserId) {
     avatarColor: m.avatar_color,
     avatarUrl: m.avatar_url || '',
     statusText: m.status_text || '',
-    isActive: m.is_active === 1,
+    isActive: Number(m.is_active) === 1,
     memberRole: m.member_role,
-    lastReadMessageId: m.last_read_message_id,
+    lastReadMessageId: Number(m.last_read_message_id || 0),
     joinedAt: m.joined_at,
   }));
 
-  const otherUser = conv.type === 'dm' ? members.find((m) => m.id !== viewerUserId) || members[0] || null : null;
+  const viewerMembership = members.find((m) => m.id === viewerId);
+  const otherUser =
+    conv.type === 'dm' ? members.find((m) => m.id !== viewerId) || members[0] || null : null;
 
-  const lastMsgRow = db
-    .prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1')
-    .get(conversationId);
+  const lastMsgRow = await queryGet(
+    'SELECT * FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1',
+    [convId]
+  );
 
-  const lastReadId = viewerMembership ? viewerMembership.last_read_message_id : 0;
-  const unreadRow = db
-    .prepare(
-      `SELECT COUNT(*) AS cnt FROM messages
-       WHERE conversation_id = ? AND id > ? AND sender_id != ? AND msg_type != 'system'`
-    )
-    .get(conversationId, lastReadId, viewerUserId);
+  const lastReadId = viewerMembership ? viewerMembership.lastReadMessageId : 0;
+  const unreadRow = await queryGet(
+    `SELECT COUNT(*) AS cnt FROM messages
+     WHERE conversation_id = ? AND id > ? AND sender_id != ? AND msg_type != 'system'`,
+    [convId, lastReadId, viewerId]
+  );
 
   return {
-    id: conv.id,
+    id: Number(conv.id),
     type: conv.type,
-    name: conv.type === 'dm' ? (otherUser ? otherUser.nickname || otherUser.displayName : 'Tin nhắn riêng') : conv.name,
+    name:
+      conv.type === 'dm'
+        ? otherUser
+          ? otherUser.nickname || otherUser.displayName
+          : 'Tin nhắn riêng'
+        : conv.name,
     themeId: conv.theme_id || 'default',
     wallpaperUrl: conv.wallpaper_url || '',
-    createdBy: conv.created_by,
+    createdBy: conv.created_by !== null && conv.created_by !== undefined ? Number(conv.created_by) : null,
     createdAt: conv.created_at,
     updatedAt: conv.updated_at,
     members,
     otherUser,
-    lastMessage: formatMessage(lastMsgRow),
-    pinnedMessages: getPinnedMessages(conversationId),
-    unreadCount: unreadRow ? unreadRow.cnt : 0,
-    myMemberRole: viewerMembership ? viewerMembership.member_role : null,
+    lastMessage: await formatMessage(lastMsgRow),
+    pinnedMessages: await getPinnedMessages(convId),
+    unreadCount: Number(unreadRow?.cnt || 0),
+    myMemberRole: viewerMembership ? viewerMembership.memberRole : null,
   };
 }
 
-function getUserConversations(userId) {
-  const rows = db
-    .prepare(
-      `SELECT c.id FROM conversations c
-       JOIN conversation_members cm ON cm.conversation_id = c.id
-       WHERE cm.user_id = ?
-       ORDER BY c.updated_at DESC, c.id DESC`
-    )
-    .all(userId);
-  return rows.map((r) => getConversationDetail(r.id, userId)).filter(Boolean);
+async function getUserConversations(userId) {
+  const rows = await queryAll(
+    `SELECT c.id FROM conversations c
+     JOIN conversation_members cm ON cm.conversation_id = c.id
+     WHERE cm.user_id = ?
+     ORDER BY c.updated_at DESC, c.id DESC`,
+    [Number(userId)]
+  );
+  const details = await Promise.all(rows.map((r) => getConversationDetail(r.id, userId)));
+  return details.filter(Boolean);
 }
 
-function createSystemMessage(conversationId, senderId, content, msgType = 'system') {
-  const res = db
-    .prepare('INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (?, ?, ?, ?)')
-    .run(conversationId, senderId, content, msgType);
-  db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(conversationId);
-  const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(Number(res.lastInsertRowid));
+async function createSystemMessage(conversationId, senderId, content, msgType = 'system') {
+  const convId = Number(conversationId);
+  const ts = nowUtc();
+  const messageId = await insertReturningId(
+    'INSERT INTO messages (conversation_id, sender_id, content, msg_type, created_at) VALUES (?, ?, ?, ?, ?)',
+    [convId, Number(senderId), content, msgType, ts]
+  );
+  await queryRun('UPDATE conversations SET updated_at = ? WHERE id = ?', [ts, convId]);
+  const row = await queryGet('SELECT * FROM messages WHERE id = ?', [messageId]);
   return formatMessage(row);
 }
 
-function purgeExpiredMessages() {
-  const rows = db
-    .prepare(
-      `SELECT id, conversation_id FROM messages
-       WHERE is_deleted = 0 AND expires_at IS NOT NULL AND expires_at <= datetime('now')`
-    )
-    .all();
+async function purgeExpiredMessages() {
+  const now = nowUtc();
+  const rows = await queryAll(
+    `SELECT id, conversation_id, file_url FROM messages
+     WHERE is_deleted = 0 AND expires_at IS NOT NULL AND expires_at <= ?`,
+    [now]
+  );
   if (rows.length === 0) return [];
 
-  const wipeMsg = db.prepare(
-    `UPDATE messages
-     SET is_deleted = 1, is_expired = 1, is_pinned = 0, pinned_at = NULL,
-         content = '', file_url = NULL, file_name = NULL, file_size = NULL, expires_at = NULL
-     WHERE id = ?`
-  );
-  const delReactions = db.prepare('DELETE FROM message_reactions WHERE message_id = ?');
-
   for (const r of rows) {
-    wipeMsg.run(r.id);
-    delReactions.run(r.id);
+    const id = Number(r.id);
+    await queryRun(
+      `UPDATE messages
+       SET is_deleted = 1, is_expired = 1, is_pinned = 0, pinned_at = NULL,
+           content = '', file_url = NULL, file_name = NULL, file_size = NULL, expires_at = NULL
+       WHERE id = ?`,
+      [id]
+    );
+    await queryRun('DELETE FROM message_reactions WHERE message_id = ?', [id]);
+
+    // Remove orphaned stored file if no avatar, wallpaper, sticker, or other message references it
+    if (r.file_url && r.file_url.startsWith('/uploads/')) {
+      const url = r.file_url;
+      const inUseMsg = await queryGet('SELECT 1 AS ok FROM messages WHERE file_url = ? LIMIT 1', [url]);
+      const inUseAvatar = await queryGet('SELECT 1 AS ok FROM users WHERE avatar_url = ? LIMIT 1', [url]);
+      const inUseWallpaper = await queryGet('SELECT 1 AS ok FROM conversations WHERE wallpaper_url = ? LIMIT 1', [url]);
+      const inUseSticker = await queryGet('SELECT 1 AS ok FROM custom_stickers WHERE image_url = ? LIMIT 1', [url]);
+      if (!inUseMsg && !inUseAvatar && !inUseWallpaper && !inUseSticker) {
+        const fname = path.basename(url);
+        await queryRun('DELETE FROM stored_files WHERE filename = ?', [fname]);
+      }
+    }
   }
-  return rows.map((r) => ({ id: r.id, conversationId: r.conversation_id }));
+  return rows.map((r) => ({ id: Number(r.id), conversationId: Number(r.conversation_id) }));
 }
 
-function getCustomStickers() {
-  const rows = db
-    .prepare(
-      `SELECT cs.id, cs.label, cs.image_url, cs.created_by, cs.created_at,
-              u.display_name AS creator_name
-       FROM custom_stickers cs
-       JOIN users u ON u.id = cs.created_by
-       ORDER BY cs.id DESC
-       LIMIT 100`
-    )
-    .all();
+async function getCustomStickers() {
+  const rows = await queryAll(
+    `SELECT cs.id, cs.label, cs.image_url, cs.created_by, cs.created_at,
+            u.display_name AS creator_name
+     FROM custom_stickers cs
+     JOIN users u ON u.id = cs.created_by
+     ORDER BY cs.id DESC
+     LIMIT 100`
+  );
   return rows.map((r) => ({
-    id: r.id,
+    id: Number(r.id),
     label: r.label,
     imageUrl: r.image_url,
-    createdBy: r.created_by,
+    createdBy: Number(r.created_by),
     creatorName: r.creator_name,
     createdAt: r.created_at,
   }));
 }
 
 module.exports = {
-  db,
   DB_PATH,
+  isPostgres,
+  nowUtc,
+  toPgSql,
+  initDb,
+  closeDb,
+  queryGet,
+  queryAll,
+  queryRun,
+  insertReturningId,
+  saveStoredFile,
+  getStoredFile,
   sanitizeUser,
   getUserById,
   ensureGeneralGroup,

@@ -12,7 +12,15 @@ const selfsigned = require('selfsigned');
 const { Server } = require('socket.io');
 
 const {
-  db,
+  isPostgres,
+  nowUtc,
+  initDb,
+  queryGet,
+  queryAll,
+  queryRun,
+  insertReturningId,
+  saveStoredFile,
+  getStoredFile,
   sanitizeUser,
   getUserById,
   ensureGeneralGroup,
@@ -36,8 +44,6 @@ const ROOT_DIR = path.join(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const UPLOADS_DIR = process.env.UPLOADS_DIR || path.join(ROOT_DIR, 'uploads');
 const CERTS_DIR = path.join(ROOT_DIR, 'data', 'certs');
-
-fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 const USE_HTTPS = process.argv.includes('--https') || String(process.env.HTTPS).toLowerCase() === 'true';
 const PORT = Number(process.env.PORT || (USE_HTTPS ? 3443 : 3000));
@@ -106,36 +112,97 @@ app.use((req, res, next) => {
   next();
 });
 
-// Serve uploads safely (prevent stored XSS for html/svg/js/etc.)
 const SAFE_INLINE_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif']);
 const SAFE_INLINE_AUDIO_EXTS = new Set(['.webm', '.ogg', '.mp3', '.m4a', '.wav', '.opus']);
-app.use(
-  '/uploads',
-  (req, res, next) => {
-    const ext = path.extname(req.path || '').toLowerCase();
+const MIME_BY_EXT = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
+  '.webm': 'audio/webm',
+  '.ogg': 'audio/ogg',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.wav': 'audio/wav',
+  '.opus': 'audio/opus',
+  '.txt': 'text/plain; charset=utf-8',
+  '.pdf': 'application/pdf',
+};
+
+// Serve uploaded files from DB (persistent on Postgres/Render!) with Range support
+app.get('/uploads/:filename', async (req, res) => {
+  try {
+    const filename = String(req.params.filename || '');
+    if (!filename || filename.includes('/') || filename.includes('\\') || filename.includes('..')) {
+      return res.status(400).end();
+    }
+
+    const ext = path.extname(filename).toLowerCase();
+    let file = await getStoredFile(filename);
+
+    // Optional fallback for legacy local disk uploads
+    if (!file) {
+      const diskPath = path.join(UPLOADS_DIR, filename);
+      if (fs.existsSync(diskPath) && fs.statSync(diskPath).isFile()) {
+        const data = fs.readFileSync(diskPath);
+        file = {
+          filename,
+          originalName: filename,
+          mimeType: MIME_BY_EXT[ext] || 'application/octet-stream',
+          size: data.length,
+          data,
+        };
+      }
+    }
+
+    if (!file) {
+      return res.status(404).json({ error: 'Không tìm thấy tệp.' });
+    }
+
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', file.mimeType || MIME_BY_EXT[ext] || 'application/octet-stream');
     if (!SAFE_INLINE_IMAGE_EXTS.has(ext) && !SAFE_INLINE_AUDIO_EXTS.has(ext)) {
       res.setHeader('Content-Disposition', 'attachment');
     }
-    next();
-  },
-  express.static(UPLOADS_DIR)
-);
+
+    const total = file.data.length;
+    const range = req.headers.range;
+    if (range) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+      if (match) {
+        const start = match[1] ? Number(match[1]) : 0;
+        const end = match[2] ? Math.min(Number(match[2]), total - 1) : total - 1;
+        if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start <= end && start < total) {
+          const chunk = file.data.subarray(start, end + 1);
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+          res.setHeader('Content-Length', chunk.length);
+          return res.send(chunk);
+        }
+      }
+      res.status(416);
+      res.setHeader('Content-Range', `bytes */${total}`);
+      return res.end();
+    }
+
+    res.setHeader('Content-Length', total);
+    return res.send(file.data);
+  } catch (err) {
+    console.error('Serve upload error:', err);
+    return res.status(500).end();
+  }
+});
 
 app.use(express.static(PUBLIC_DIR));
 
-// Multer config
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || '').toLowerCase().replace(/[^a-z0-9.]/g, '').slice(0, 12);
-    const id = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
-    cb(null, `${id}${ext}`);
-  },
-});
-
+// Multer memory storage (saved into PostgreSQL / SQLite stored_files table)
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024 },
 });
 
@@ -143,7 +210,6 @@ function fixUtf8Filename(name) {
   const raw = String(name || 'tep-dinh-kem');
   try {
     const decoded = Buffer.from(raw, 'latin1').toString('utf8');
-    // Only use decoded if it doesn't introduce replacement chars
     if (decoded && !decoded.includes('\uFFFD') && raw.match(/[\u0080-\u00FF]/)) {
       return decoded;
     }
@@ -151,6 +217,12 @@ function fixUtf8Filename(name) {
     // ignore
   }
   return raw;
+}
+
+function isSafeImageUploadUrl(val) {
+  if (typeof val !== 'string' || !val.startsWith('/uploads/') || val.includes('..')) return false;
+  const ext = path.extname(val).toLowerCase();
+  return SAFE_INLINE_IMAGE_EXTS.has(ext);
 }
 
 // ---------- In-memory State & Feature Whitelists ----------
@@ -172,6 +244,7 @@ const callManager = new CallManager();
 const activityManager = new ActivityManager();
 let io = null;
 let expireSweeperTimer = null;
+let isSweeping = false;
 
 function isValidWallpaperUrl(val) {
   if (typeof val !== 'string') return false;
@@ -187,9 +260,11 @@ function isValidWallpaperUrl(val) {
   );
 }
 
-function sweepExpiredMessages() {
+async function sweepExpiredMessages() {
+  if (isSweeping) return;
+  isSweeping = true;
   try {
-    const expired = purgeExpiredMessages();
+    const expired = await purgeExpiredMessages();
     if (expired.length === 0) return;
     const touchedConvs = new Set();
     for (const item of expired) {
@@ -202,10 +277,12 @@ function sweepExpiredMessages() {
       }
     }
     for (const cid of touchedConvs) {
-      emitConversationUpdate(cid, 'conversation:updated');
+      await emitConversationUpdate(cid, 'conversation:updated');
     }
   } catch (err) {
     console.error('sweepExpiredMessages error:', err);
+  } finally {
+    isSweeping = false;
   }
 }
 
@@ -256,11 +333,11 @@ function removeUserSocketsFromRoom(userId, roomName) {
   }
 }
 
-function emitConversationUpdate(conversationId, eventName = 'conversation:updated') {
+async function emitConversationUpdate(conversationId, eventName = 'conversation:updated') {
   if (!io) return;
-  const memberIds = getConversationMemberIds(conversationId);
+  const memberIds = await getConversationMemberIds(conversationId);
   for (const uid of memberIds) {
-    const detail = enrichConversationForViewer(getConversationDetail(conversationId, uid));
+    const detail = enrichConversationForViewer(await getConversationDetail(conversationId, uid));
     if (detail) {
       io.to(`user:${uid}`).emit(eventName, detail);
     }
@@ -272,13 +349,29 @@ function broadcastPresence() {
   io.emit('presence:update', { onlineUserIds: getOnlineUserIds() });
 }
 
+async function getMemberEffectiveName(convId, userId, fallback) {
+  const memberMeta = await queryGet(
+    `SELECT cm.nickname, u.display_name
+     FROM conversation_members cm
+     JOIN users u ON u.id = cm.user_id
+     WHERE cm.conversation_id = ? AND cm.user_id = ?`,
+    [Number(convId), Number(userId)]
+  );
+  return memberMeta?.nickname || memberMeta?.display_name || fallback;
+}
+
 // ---------- REST API ----------
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, time: new Date().toISOString(), https: USE_HTTPS });
+  res.json({
+    ok: true,
+    time: new Date().toISOString(),
+    https: USE_HTTPS,
+    db: isPostgres ? 'postgres' : 'sqlite',
+  });
 });
 
 // Auth: Register
-app.post('/api/auth/register', (req, res) => {
+app.post('/api/auth/register', async (req, res) => {
   try {
     const username = String(req.body?.username || '').trim();
     const displayName = String(req.body?.displayName || '').trim();
@@ -300,45 +393,47 @@ app.post('/api/auth/register', (req, res) => {
       });
     }
 
-    const exists = db
-      .prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)')
-      .get(username);
+    const exists = await queryGet(
+      'SELECT id FROM users WHERE LOWER(username) = LOWER(?)',
+      [username]
+    );
     if (exists) {
       return res.status(409).json({ error: 'Tên đăng nhập này đã được sử dụng.' });
     }
 
-    const totalUsers = db.prepare('SELECT COUNT(*) AS cnt FROM users').get().cnt;
+    const totalUsersRow = await queryGet('SELECT COUNT(*) AS cnt FROM users');
+    const totalUsers = Number(totalUsersRow?.cnt || 0);
     const role = totalUsers === 0 ? 'admin' : 'member';
     const passwordHash = bcrypt.hashSync(password, 10);
     const avatarColor = pickAvatarColor(totalUsers + username.length);
+    const ts = nowUtc();
 
-    const insertRes = db
-      .prepare(
-        'INSERT INTO users (username, display_name, password_hash, role, avatar_color) VALUES (?, ?, ?, ?, ?)'
-      )
-      .run(username, displayName, passwordHash, role, avatarColor);
+    const userId = await insertReturningId(
+      'INSERT INTO users (username, display_name, password_hash, role, avatar_color, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [username, displayName, passwordHash, role, avatarColor, ts]
+    );
 
-    const userId = Number(insertRes.lastInsertRowid);
-    const generalId = ensureGeneralGroup(userId);
-    db.prepare(
-      'INSERT OR IGNORE INTO conversation_members (conversation_id, user_id, member_role) VALUES (?, ?, ?)'
-    ).run(generalId, userId, role === 'admin' ? 'owner' : 'member');
+    const generalId = await ensureGeneralGroup(userId);
+    await queryRun(
+      'INSERT INTO conversation_members (conversation_id, user_id, member_role, joined_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      [generalId, userId, role === 'admin' ? 'owner' : 'member', ts]
+    );
 
-    const sysMsg = createSystemMessage(
+    const sysMsg = await createSystemMessage(
       generalId,
       userId,
       `${displayName} đã tham gia Tụ Họp`,
       'system'
     );
 
-    const userRow = getUserById(userId);
+    const userRow = await getUserById(userId);
     const user = sanitizeUser(userRow);
     const token = signToken(user);
 
     if (io) {
       io.emit('user:registered', { ...user, online: false });
       io.to(`conv:${generalId}`).emit('message:new', sysMsg);
-      emitConversationUpdate(generalId, 'conversation:updated');
+      await emitConversationUpdate(generalId, 'conversation:updated');
     }
 
     res.status(201).json({ token, user });
@@ -349,7 +444,7 @@ app.post('/api/auth/register', (req, res) => {
 });
 
 // Auth: Login
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   try {
     const username = String(req.body?.username || '').trim();
     const password = String(req.body?.password || '');
@@ -358,13 +453,14 @@ app.post('/api/auth/login', (req, res) => {
       return res.status(400).json({ error: 'Vui lòng nhập tên đăng nhập và mật khẩu.' });
     }
 
-    const userRow = db
-      .prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?)')
-      .get(username);
+    const userRow = await queryGet(
+      'SELECT * FROM users WHERE LOWER(username) = LOWER(?)',
+      [username]
+    );
     if (!userRow || !bcrypt.compareSync(password, userRow.password_hash)) {
       return res.status(401).json({ error: 'Sai tên đăng nhập hoặc mật khẩu.' });
     }
-    if (userRow.is_active !== 1) {
+    if (Number(userRow.is_active) !== 1) {
       return res.status(403).json({ error: 'Tài khoản đã bị khóa bởi quản trị viên.' });
     }
 
@@ -383,7 +479,7 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
 });
 
 // Auth: Update profile
-app.patch('/api/auth/profile', requireAuth, (req, res) => {
+app.patch('/api/auth/profile', requireAuth, async (req, res) => {
   try {
     const displayName =
       typeof req.body?.displayName === 'string'
@@ -418,22 +514,23 @@ app.patch('/api/auth/profile', requireAuth, (req, res) => {
         return res.status(400).json({ error: 'Mật khẩu mới phải có ít nhất 6 ký tự.' });
       }
       const newHash = bcrypt.hashSync(newPassword, 10);
-      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, req.user.id);
+      await queryRun('UPDATE users SET password_hash = ? WHERE id = ?', [newHash, req.user.id]);
     }
 
-    db.prepare(
-      'UPDATE users SET display_name = ?, status_text = ?, avatar_color = ?, avatar_url = ? WHERE id = ?'
-    ).run(displayName, statusText, avatarColor, avatarUrl, req.user.id);
+    await queryRun(
+      'UPDATE users SET display_name = ?, status_text = ?, avatar_color = ?, avatar_url = ? WHERE id = ?',
+      [displayName, statusText, avatarColor, avatarUrl, req.user.id]
+    );
 
-    const updated = sanitizeUser(getUserById(req.user.id));
+    const updated = sanitizeUser(await getUserById(req.user.id));
     if (io) {
       io.emit('user:updated', { ...updated, online: isUserOnline(updated.id) });
-      const convIds = db
-        .prepare('SELECT conversation_id FROM conversation_members WHERE user_id = ?')
-        .all(updated.id)
-        .map((r) => r.conversation_id);
-      for (const cid of convIds) {
-        emitConversationUpdate(cid, 'conversation:updated');
+      const convRows = await queryAll(
+        'SELECT conversation_id FROM conversation_members WHERE user_id = ?',
+        [updated.id]
+      );
+      for (const r of convRows) {
+        await emitConversationUpdate(r.conversation_id, 'conversation:updated');
       }
     }
 
@@ -445,641 +542,716 @@ app.patch('/api/auth/profile', requireAuth, (req, res) => {
 });
 
 // Admin: List all users
-app.get('/api/admin/users', requireAuth, requireAdmin, (_req, res) => {
-  const rows = db
-    .prepare(
+app.get('/api/admin/users', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const rows = await queryAll(
       `SELECT u.*,
               (SELECT COUNT(*) FROM messages m WHERE m.sender_id = u.id AND m.is_deleted = 0 AND m.msg_type != 'system') AS message_count,
               (SELECT COUNT(*) FROM conversation_members cm WHERE cm.user_id = u.id) AS conversation_count
        FROM users u
        ORDER BY CASE u.role WHEN 'admin' THEN 0 ELSE 1 END, u.created_at ASC`
-    )
-    .all();
+    );
 
-  const users = rows.map((r) => ({
-    ...sanitizeUser(r),
-    online: isUserOnline(r.id),
-    messageCount: r.message_count,
-    conversationCount: r.conversation_count,
-  }));
-  res.json({ users });
+    const users = rows.map((r) => ({
+      ...sanitizeUser(r),
+      online: isUserOnline(r.id),
+      messageCount: Number(r.message_count || 0),
+      conversationCount: Number(r.conversation_count || 0),
+    }));
+    res.json({ users });
+  } catch (err) {
+    console.error('Admin users error:', err);
+    res.status(500).json({ error: 'Không thể tải danh sách người dùng.' });
+  }
 });
 
 // Admin: Update user
-app.patch('/api/admin/users/:id', requireAuth, requireAdmin, (req, res) => {
-  const targetId = Number(req.params.id);
-  const targetRow = getUserById(targetId);
-  if (!targetRow) {
-    return res.status(404).json({ error: 'Không tìm thấy người dùng.' });
-  }
-
-  const nextRole =
-    req.body?.role === 'admin' || req.body?.role === 'member' ? req.body.role : targetRow.role;
-  const nextActive =
-    typeof req.body?.isActive === 'boolean' ? (req.body.isActive ? 1 : 0) : targetRow.is_active;
-  const newPassword =
-    typeof req.body?.newPassword === 'string' && req.body.newPassword.length > 0
-      ? req.body.newPassword
-      : null;
-
-  // Prevent locking or demoting the last active admin
-  if (targetRow.role === 'admin' && targetRow.is_active === 1 && (nextRole !== 'admin' || nextActive !== 1)) {
-    const activeAdmins = db
-      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND is_active = 1")
-      .get().cnt;
-    if (activeAdmins <= 1) {
-      return res.status(400).json({
-        error: 'Không thể khóa hoặc hạ quyền quản trị viên hoạt động cuối cùng.',
-      });
+app.patch('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const targetId = Number(req.params.id);
+    const targetRow = await getUserById(targetId);
+    if (!targetRow) {
+      return res.status(404).json({ error: 'Không tìm thấy người dùng.' });
     }
-  }
 
-  if (newPassword && newPassword.length < 6) {
-    return res.status(400).json({ error: 'Mật khẩu mới phải có ít nhất 6 ký tự.' });
-  }
+    const nextRole =
+      req.body?.role === 'admin' || req.body?.role === 'member' ? req.body.role : targetRow.role;
+    const nextActive =
+      typeof req.body?.isActive === 'boolean' ? (req.body.isActive ? 1 : 0) : Number(targetRow.is_active);
+    const newPassword =
+      typeof req.body?.newPassword === 'string' && req.body.newPassword.length > 0
+        ? req.body.newPassword
+        : null;
 
-  db.prepare('UPDATE users SET role = ?, is_active = ? WHERE id = ?').run(
-    nextRole,
-    nextActive,
-    targetId
-  );
+    if (
+      targetRow.role === 'admin' &&
+      Number(targetRow.is_active) === 1 &&
+      (nextRole !== 'admin' || nextActive !== 1)
+    ) {
+      const adminCntRow = await queryGet(
+        "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND is_active = 1"
+      );
+      if (Number(adminCntRow?.cnt || 0) <= 1) {
+        return res.status(400).json({
+          error: 'Không thể khóa hoặc hạ quyền quản trị viên hoạt động cuối cùng.',
+        });
+      }
+    }
 
-  if (newPassword) {
-    const hash = bcrypt.hashSync(newPassword, 10);
-    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, targetId);
-  }
+    if (newPassword && newPassword.length < 6) {
+      return res.status(400).json({ error: 'Mật khẩu mới phải có ít nhất 6 ký tự.' });
+    }
 
-  const updated = sanitizeUser(getUserById(targetId));
+    await queryRun('UPDATE users SET role = ?, is_active = ? WHERE id = ?', [
+      nextRole,
+      nextActive,
+      targetId,
+    ]);
 
-  // If locked, kick all active sockets immediately
-  if (nextActive === 0 && io) {
-    const sids = onlineUsers.get(targetId);
-    if (sids) {
-      for (const sid of Array.from(sids)) {
-        const sock = io.sockets.sockets.get(sid);
-        if (sock) {
-          sock.emit('auth:kicked', { reason: 'Tài khoản của bạn đã bị khóa bởi quản trị viên.' });
-          sock.disconnect(true);
+    if (newPassword) {
+      const hash = bcrypt.hashSync(newPassword, 10);
+      await queryRun('UPDATE users SET password_hash = ? WHERE id = ?', [hash, targetId]);
+    }
+
+    const updated = sanitizeUser(await getUserById(targetId));
+
+    if (nextActive === 0 && io) {
+      const sids = onlineUsers.get(targetId);
+      if (sids) {
+        for (const sid of Array.from(sids)) {
+          const sock = io.sockets.sockets.get(sid);
+          if (sock) {
+            sock.emit('auth:kicked', { reason: 'Tài khoản của bạn đã bị khóa bởi quản trị viên.' });
+            sock.disconnect(true);
+          }
         }
       }
     }
-  }
 
-  if (io) {
-    io.emit('user:updated', { ...updated, online: isUserOnline(targetId) });
-  }
+    if (io) {
+      io.emit('user:updated', { ...updated, online: isUserOnline(targetId) });
+    }
 
-  res.json({ user: { ...updated, online: isUserOnline(targetId) } });
+    res.json({ user: { ...updated, online: isUserOnline(targetId) } });
+  } catch (err) {
+    console.error('Admin update user error:', err);
+    res.status(500).json({ error: 'Không thể cập nhật tài khoản.' });
+  }
 });
 
 // Admin: Delete a conversation/group
-app.delete('/api/admin/conversations/:id', requireAuth, requireAdmin, (req, res) => {
-  const convId = Number(req.params.id);
-  const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(convId);
-  if (!conv) {
-    return res.status(404).json({ error: 'Không tìm thấy cuộc trò chuyện.' });
-  }
-
-  const memberIds = getConversationMemberIds(convId);
-  db.prepare('DELETE FROM conversations WHERE id = ?').run(convId);
-
-  if (io) {
-    for (const uid of memberIds) {
-      removeUserSocketsFromRoom(uid, `conv:${convId}`);
-      io.to(`user:${uid}`).emit('conversation:deleted', { conversationId: convId });
+app.delete('/api/admin/conversations/:id', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    const conv = await queryGet('SELECT * FROM conversations WHERE id = ?', [convId]);
+    if (!conv) {
+      return res.status(404).json({ error: 'Không tìm thấy cuộc trò chuyện.' });
     }
-  }
 
-  res.json({ ok: true });
+    const memberIds = await getConversationMemberIds(convId);
+    await queryRun('DELETE FROM conversations WHERE id = ?', [convId]);
+
+    if (io) {
+      for (const uid of memberIds) {
+        removeUserSocketsFromRoom(uid, `conv:${convId}`);
+        io.to(`user:${uid}`).emit('conversation:deleted', { conversationId: convId });
+      }
+    }
+
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Admin delete conv error:', err);
+    res.status(500).json({ error: 'Không thể xóa nhóm chat.' });
+  }
 });
 
 // Users list (active users)
-app.get('/api/users', requireAuth, (_req, res) => {
-  const rows = db
-    .prepare('SELECT * FROM users WHERE is_active = 1 ORDER BY display_name COLLATE NOCASE ASC')
-    .all();
-  const users = rows.map((r) => ({
-    ...sanitizeUser(r),
-    online: isUserOnline(r.id),
-  }));
-  res.json({ users });
+app.get('/api/users', requireAuth, async (_req, res) => {
+  try {
+    const rows = await queryAll(
+      'SELECT * FROM users WHERE is_active = 1 ORDER BY LOWER(display_name) ASC'
+    );
+    const users = rows.map((r) => ({
+      ...sanitizeUser(r),
+      online: isUserOnline(r.id),
+    }));
+    res.json({ users });
+  } catch (err) {
+    console.error('Users list error:', err);
+    res.status(500).json({ error: 'Không thể tải danh sách bạn bè.' });
+  }
 });
 
 // Conversations list
-app.get('/api/conversations', requireAuth, (req, res) => {
-  const list = getUserConversations(req.user.id).map(enrichConversationForViewer);
-  res.json({ conversations: list });
+app.get('/api/conversations', requireAuth, async (req, res) => {
+  try {
+    const list = (await getUserConversations(req.user.id)).map(enrichConversationForViewer);
+    res.json({ conversations: list });
+  } catch (err) {
+    console.error('Conversations list error:', err);
+    res.status(500).json({ error: 'Không thể tải danh sách cuộc trò chuyện.' });
+  }
 });
 
 // Create or get 1-1 DM
-app.post('/api/conversations/dm', requireAuth, (req, res) => {
-  const targetUserId = Number(req.body?.targetUserId);
-  if (!targetUserId || targetUserId === req.user.id) {
-    return res.status(400).json({ error: 'Người nhận không hợp lệ.' });
-  }
+app.post('/api/conversations/dm', requireAuth, async (req, res) => {
+  try {
+    const targetUserId = Number(req.body?.targetUserId);
+    if (!targetUserId || targetUserId === req.user.id) {
+      return res.status(400).json({ error: 'Người nhận không hợp lệ.' });
+    }
 
-  const targetUser = getUserById(targetUserId);
-  if (!targetUser || targetUser.is_active !== 1) {
-    return res.status(404).json({ error: 'Không tìm thấy người dùng này.' });
-  }
+    const targetUser = await getUserById(targetUserId);
+    if (!targetUser || Number(targetUser.is_active) !== 1) {
+      return res.status(404).json({ error: 'Không tìm thấy người dùng này.' });
+    }
 
-  const existing = db
-    .prepare(
+    const existing = await queryGet(
       `SELECT c.id FROM conversations c
        JOIN conversation_members cm1 ON cm1.conversation_id = c.id AND cm1.user_id = ?
        JOIN conversation_members cm2 ON cm2.conversation_id = c.id AND cm2.user_id = ?
        WHERE c.type = 'dm'
-       LIMIT 1`
-    )
-    .get(req.user.id, targetUserId);
+       LIMIT 1`,
+      [req.user.id, targetUserId]
+    );
 
-  if (existing) {
-    const conv = enrichConversationForViewer(getConversationDetail(existing.id, req.user.id));
-    return res.json({ conversation: conv, existed: true });
+    if (existing) {
+      const conv = enrichConversationForViewer(await getConversationDetail(existing.id, req.user.id));
+      return res.json({ conversation: conv, existed: true });
+    }
+
+    const ts = nowUtc();
+    const convId = await insertReturningId(
+      "INSERT INTO conversations (type, name, created_by, created_at, updated_at) VALUES ('dm', NULL, ?, ?, ?)",
+      [req.user.id, ts, ts]
+    );
+
+    await queryRun(
+      "INSERT INTO conversation_members (conversation_id, user_id, member_role, joined_at) VALUES (?, ?, 'member', ?), (?, ?, 'member', ?)",
+      [convId, req.user.id, ts, convId, targetUserId, ts]
+    );
+
+    joinUserSocketsToRoom(req.user.id, `conv:${convId}`);
+    joinUserSocketsToRoom(targetUserId, `conv:${convId}`);
+    await emitConversationUpdate(convId, 'conversation:created');
+
+    const conv = enrichConversationForViewer(await getConversationDetail(convId, req.user.id));
+    res.status(201).json({ conversation: conv, existed: false });
+  } catch (err) {
+    console.error('Create DM error:', err);
+    res.status(500).json({ error: 'Không thể tạo cuộc trò chuyện riêng.' });
   }
-
-  const insertRes = db
-    .prepare("INSERT INTO conversations (type, name, created_by) VALUES ('dm', NULL, ?)")
-    .run(req.user.id);
-  const convId = Number(insertRes.lastInsertRowid);
-
-  db.prepare(
-    "INSERT INTO conversation_members (conversation_id, user_id, member_role) VALUES (?, ?, 'member'), (?, ?, 'member')"
-  ).run(convId, req.user.id, convId, targetUserId);
-
-  joinUserSocketsToRoom(req.user.id, `conv:${convId}`);
-  joinUserSocketsToRoom(targetUserId, `conv:${convId}`);
-  emitConversationUpdate(convId, 'conversation:created');
-
-  const conv = enrichConversationForViewer(getConversationDetail(convId, req.user.id));
-  res.status(201).json({ conversation: conv, existed: false });
 });
 
 // Create Group
-app.post('/api/conversations/group', requireAuth, (req, res) => {
-  const name = String(req.body?.name || '').trim();
-  const rawMemberIds = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
+app.post('/api/conversations/group', requireAuth, async (req, res) => {
+  try {
+    const name = String(req.body?.name || '').trim();
+    const rawMemberIds = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
 
-  if (name.length < 1 || name.length > 60) {
-    return res.status(400).json({ error: 'Tên nhóm phải từ 1–60 ký tự.' });
+    if (name.length < 1 || name.length > 60) {
+      return res.status(400).json({ error: 'Tên nhóm phải từ 1–60 ký tự.' });
+    }
+
+    const validMemberIds = new Set();
+    for (const id of rawMemberIds) {
+      const uid = Number(id);
+      if (!uid || uid === req.user.id) continue;
+      const u = await getUserById(uid);
+      if (u && Number(u.is_active) === 1) validMemberIds.add(uid);
+    }
+
+    const ts = nowUtc();
+    const convId = await insertReturningId(
+      "INSERT INTO conversations (type, name, created_by, created_at, updated_at) VALUES ('group', ?, ?, ?, ?)",
+      [name, req.user.id, ts, ts]
+    );
+
+    await queryRun(
+      'INSERT INTO conversation_members (conversation_id, user_id, member_role, joined_at) VALUES (?, ?, ?, ?)',
+      [convId, req.user.id, 'owner', ts]
+    );
+    joinUserSocketsToRoom(req.user.id, `conv:${convId}`);
+
+    for (const uid of validMemberIds) {
+      await queryRun(
+        'INSERT INTO conversation_members (conversation_id, user_id, member_role, joined_at) VALUES (?, ?, ?, ?)',
+        [convId, uid, 'member', ts]
+      );
+      joinUserSocketsToRoom(uid, `conv:${convId}`);
+    }
+
+    await createSystemMessage(convId, req.user.id, `${req.user.displayName} đã tạo nhóm "${name}"`, 'system');
+    await emitConversationUpdate(convId, 'conversation:created');
+
+    const conv = enrichConversationForViewer(await getConversationDetail(convId, req.user.id));
+    res.status(201).json({ conversation: conv });
+  } catch (err) {
+    console.error('Create group error:', err);
+    res.status(500).json({ error: 'Không thể tạo nhóm chat.' });
   }
-
-  const validMemberIds = new Set();
-  for (const id of rawMemberIds) {
-    const uid = Number(id);
-    if (!uid || uid === req.user.id) continue;
-    const u = getUserById(uid);
-    if (u && u.is_active === 1) validMemberIds.add(uid);
-  }
-
-  const insertRes = db
-    .prepare("INSERT INTO conversations (type, name, created_by) VALUES ('group', ?, ?)")
-    .run(name, req.user.id);
-  const convId = Number(insertRes.lastInsertRowid);
-
-  const insertMember = db.prepare(
-    'INSERT INTO conversation_members (conversation_id, user_id, member_role) VALUES (?, ?, ?)'
-  );
-  insertMember.run(convId, req.user.id, 'owner');
-  joinUserSocketsToRoom(req.user.id, `conv:${convId}`);
-
-  for (const uid of validMemberIds) {
-    insertMember.run(convId, uid, 'member');
-    joinUserSocketsToRoom(uid, `conv:${convId}`);
-  }
-
-  createSystemMessage(convId, req.user.id, `${req.user.displayName} đã tạo nhóm "${name}"`, 'system');
-  emitConversationUpdate(convId, 'conversation:created');
-
-  const conv = enrichConversationForViewer(getConversationDetail(convId, req.user.id));
-  res.status(201).json({ conversation: conv });
 });
 
 // Rename Group
-app.patch('/api/conversations/:id', requireAuth, (req, res) => {
-  const convId = Number(req.params.id);
-  const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(convId);
-  if (!conv || conv.type !== 'group') {
-    return res.status(404).json({ error: 'Không tìm thấy nhóm chat.' });
-  }
-  const membership = db
-    .prepare('SELECT member_role FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
-    .get(convId, req.user.id);
-  const canEdit = req.user.role === 'admin' || (membership && membership.member_role === 'owner');
-  if (!canEdit) {
-    return res.status(403).json({ error: 'Chỉ trưởng nhóm hoặc quản trị viên mới có thể đổi tên nhóm.' });
-  }
+app.patch('/api/conversations/:id', requireAuth, async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    const conv = await queryGet('SELECT * FROM conversations WHERE id = ?', [convId]);
+    if (!conv || conv.type !== 'group') {
+      return res.status(404).json({ error: 'Không tìm thấy nhóm chat.' });
+    }
+    const membership = await queryGet(
+      'SELECT member_role FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+      [convId, req.user.id]
+    );
+    const canEdit = req.user.role === 'admin' || (membership && membership.member_role === 'owner');
+    if (!canEdit) {
+      return res.status(403).json({ error: 'Chỉ trưởng nhóm hoặc quản trị viên mới có thể đổi tên nhóm.' });
+    }
 
-  const name = String(req.body?.name || '').trim();
-  if (name.length < 1 || name.length > 60) {
-    return res.status(400).json({ error: 'Tên nhóm phải từ 1–60 ký tự.' });
-  }
+    const name = String(req.body?.name || '').trim();
+    if (name.length < 1 || name.length > 60) {
+      return res.status(400).json({ error: 'Tên nhóm phải từ 1–60 ký tự.' });
+    }
 
-  db.prepare("UPDATE conversations SET name = ?, updated_at = datetime('now') WHERE id = ?").run(
-    name,
-    convId
-  );
-  const sysMsg = createSystemMessage(
-    convId,
-    req.user.id,
-    `${req.user.displayName} đã đổi tên nhóm thành "${name}"`,
-    'system'
-  );
-  if (io) {
-    io.to(`conv:${convId}`).emit('message:new', sysMsg);
-  }
-  emitConversationUpdate(convId, 'conversation:updated');
+    await queryRun('UPDATE conversations SET name = ?, updated_at = ? WHERE id = ?', [
+      name,
+      nowUtc(),
+      convId,
+    ]);
+    const sysMsg = await createSystemMessage(
+      convId,
+      req.user.id,
+      `${req.user.displayName} đã đổi tên nhóm thành "${name}"`,
+      'system'
+    );
+    if (io) io.to(`conv:${convId}`).emit('message:new', sysMsg);
+    await emitConversationUpdate(convId, 'conversation:updated');
 
-  res.json({ conversation: enrichConversationForViewer(getConversationDetail(convId, req.user.id)) });
+    res.json({ conversation: enrichConversationForViewer(await getConversationDetail(convId, req.user.id)) });
+  } catch (err) {
+    console.error('Rename group error:', err);
+    res.status(500).json({ error: 'Không thể đổi tên nhóm.' });
+  }
 });
 
 // Add members to Group
-app.post('/api/conversations/:id/members', requireAuth, (req, res) => {
-  const convId = Number(req.params.id);
-  const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(convId);
-  if (!conv || conv.type !== 'group') {
-    return res.status(404).json({ error: 'Không tìm thấy nhóm chat.' });
-  }
-  const membership = db
-    .prepare('SELECT member_role FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
-    .get(convId, req.user.id);
-  const canManage = req.user.role === 'admin' || (membership && membership.member_role === 'owner');
-  if (!canManage) {
-    return res.status(403).json({ error: 'Chỉ trưởng nhóm hoặc quản trị viên mới được thêm thành viên.' });
-  }
-
-  const ids = Array.isArray(req.body?.memberIds)
-    ? req.body.memberIds
-    : req.body?.userId
-      ? [req.body.userId]
-      : [];
-
-  const addedNames = [];
-  const insertMember = db.prepare(
-    "INSERT OR IGNORE INTO conversation_members (conversation_id, user_id, member_role) VALUES (?, ?, 'member')"
-  );
-
-  for (const rawId of ids) {
-    const uid = Number(rawId);
-    const u = getUserById(uid);
-    if (!u || u.is_active !== 1) continue;
-    const result = insertMember.run(convId, uid);
-    if (result.changes > 0) {
-      addedNames.push(u.display_name);
-      joinUserSocketsToRoom(uid, `conv:${convId}`);
+app.post('/api/conversations/:id/members', requireAuth, async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    const conv = await queryGet('SELECT * FROM conversations WHERE id = ?', [convId]);
+    if (!conv || conv.type !== 'group') {
+      return res.status(404).json({ error: 'Không tìm thấy nhóm chat.' });
     }
-  }
-
-  if (addedNames.length > 0) {
-    const sysMsg = createSystemMessage(
-      convId,
-      req.user.id,
-      `${req.user.displayName} đã thêm ${addedNames.join(', ')} vào nhóm`,
-      'system'
+    const membership = await queryGet(
+      'SELECT member_role FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+      [convId, req.user.id]
     );
-    if (io) {
-      io.to(`conv:${convId}`).emit('message:new', sysMsg);
+    const canManage = req.user.role === 'admin' || (membership && membership.member_role === 'owner');
+    if (!canManage) {
+      return res.status(403).json({ error: 'Chỉ trưởng nhóm hoặc quản trị viên mới được thêm thành viên.' });
     }
-    emitConversationUpdate(convId, 'conversation:updated');
-  }
 
-  res.json({ conversation: enrichConversationForViewer(getConversationDetail(convId, req.user.id)) });
+    const ids = Array.isArray(req.body?.memberIds)
+      ? req.body.memberIds
+      : req.body?.userId
+        ? [req.body.userId]
+        : [];
+
+    const addedNames = [];
+    const ts = nowUtc();
+
+    for (const rawId of ids) {
+      const uid = Number(rawId);
+      const u = await getUserById(uid);
+      if (!u || Number(u.is_active) !== 1) continue;
+      const result = await queryRun(
+        "INSERT INTO conversation_members (conversation_id, user_id, member_role, joined_at) VALUES (?, ?, 'member', ?) ON CONFLICT DO NOTHING",
+        [convId, uid, ts]
+      );
+      if (result.changes > 0) {
+        addedNames.push(u.display_name);
+        joinUserSocketsToRoom(uid, `conv:${convId}`);
+      }
+    }
+
+    if (addedNames.length > 0) {
+      const sysMsg = await createSystemMessage(
+        convId,
+        req.user.id,
+        `${req.user.displayName} đã thêm ${addedNames.join(', ')} vào nhóm`,
+        'system'
+      );
+      if (io) io.to(`conv:${convId}`).emit('message:new', sysMsg);
+      await emitConversationUpdate(convId, 'conversation:updated');
+    }
+
+    res.json({ conversation: enrichConversationForViewer(await getConversationDetail(convId, req.user.id)) });
+  } catch (err) {
+    console.error('Add members error:', err);
+    res.status(500).json({ error: 'Không thể thêm thành viên.' });
+  }
 });
 
 // Remove member / leave group
-app.delete('/api/conversations/:id/members/:userId', requireAuth, (req, res) => {
-  const convId = Number(req.params.id);
-  const targetUserId = Number(req.params.userId);
-  const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(convId);
-  if (!conv || conv.type !== 'group') {
-    return res.status(404).json({ error: 'Không tìm thấy nhóm chat.' });
-  }
-
-  const myMembership = db
-    .prepare('SELECT member_role FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
-    .get(convId, req.user.id);
-  const targetMembership = db
-    .prepare('SELECT member_role FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
-    .get(convId, targetUserId);
-
-  if (!targetMembership) {
-    return res.status(404).json({ error: 'Người dùng không thuộc nhóm này.' });
-  }
-
-  const isSelf = targetUserId === req.user.id;
-  const canKick = req.user.role === 'admin' || (myMembership && myMembership.member_role === 'owner');
-  if (!isSelf && !canKick) {
-    return res.status(403).json({ error: 'Bạn không có quyền mời thành viên này ra khỏi nhóm.' });
-  }
-
-  const targetUser = getUserById(targetUserId);
-  db.prepare('DELETE FROM conversation_members WHERE conversation_id = ? AND user_id = ?').run(
-    convId,
-    targetUserId
-  );
-
-  removeUserSocketsFromRoom(targetUserId, `conv:${convId}`);
-  if (io) {
-    io.to(`user:${targetUserId}`).emit('conversation:removed', { conversationId: convId });
-  }
-
-  // Promote someone if owner left
-  const remaining = db
-    .prepare(
-      'SELECT user_id, member_role FROM conversation_members WHERE conversation_id = ? ORDER BY joined_at ASC'
-    )
-    .all(convId);
-  if (remaining.length > 0 && !remaining.some((m) => m.member_role === 'owner')) {
-    db.prepare(
-      "UPDATE conversation_members SET member_role = 'owner' WHERE conversation_id = ? AND user_id = ?"
-    ).run(convId, remaining[0].user_id);
-  }
-
-  if (remaining.length > 0 && targetUser) {
-    const text = isSelf
-      ? `${targetUser.display_name} đã rời nhóm`
-      : `${req.user.displayName} đã mời ${targetUser.display_name} ra khỏi nhóm`;
-    const sysMsg = createSystemMessage(convId, req.user.id, text, 'system');
-    if (io) {
-      io.to(`conv:${convId}`).emit('message:new', sysMsg);
+app.delete('/api/conversations/:id/members/:userId', requireAuth, async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    const targetUserId = Number(req.params.userId);
+    const conv = await queryGet('SELECT * FROM conversations WHERE id = ?', [convId]);
+    if (!conv || conv.type !== 'group') {
+      return res.status(404).json({ error: 'Không tìm thấy nhóm chat.' });
     }
-    emitConversationUpdate(convId, 'conversation:updated');
-  }
 
-  res.json({ ok: true });
+    const myMembership = await queryGet(
+      'SELECT member_role FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+      [convId, req.user.id]
+    );
+    const targetMembership = await queryGet(
+      'SELECT member_role FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+      [convId, targetUserId]
+    );
+
+    if (!targetMembership) {
+      return res.status(404).json({ error: 'Người dùng không thuộc nhóm này.' });
+    }
+
+    const isSelf = targetUserId === req.user.id;
+    const canKick = req.user.role === 'admin' || (myMembership && myMembership.member_role === 'owner');
+    if (!isSelf && !canKick) {
+      return res.status(403).json({ error: 'Bạn không có quyền mời thành viên này ra khỏi nhóm.' });
+    }
+
+    const targetUser = await getUserById(targetUserId);
+    await queryRun(
+      'DELETE FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+      [convId, targetUserId]
+    );
+
+    removeUserSocketsFromRoom(targetUserId, `conv:${convId}`);
+    if (io) {
+      io.to(`user:${targetUserId}`).emit('conversation:removed', { conversationId: convId });
+    }
+
+    const remaining = await queryAll(
+      'SELECT user_id, member_role FROM conversation_members WHERE conversation_id = ? ORDER BY joined_at ASC',
+      [convId]
+    );
+    if (remaining.length > 0 && !remaining.some((m) => m.member_role === 'owner')) {
+      await queryRun(
+        "UPDATE conversation_members SET member_role = 'owner' WHERE conversation_id = ? AND user_id = ?",
+        [convId, remaining[0].user_id]
+      );
+    }
+
+    if (remaining.length > 0 && targetUser) {
+      const text = isSelf
+        ? `${targetUser.display_name} đã rời nhóm`
+        : `${req.user.displayName} đã mời ${targetUser.display_name} ra khỏi nhóm`;
+      const sysMsg = await createSystemMessage(convId, req.user.id, text, 'system');
+      if (io) io.to(`conv:${convId}`).emit('message:new', sysMsg);
+      await emitConversationUpdate(convId, 'conversation:updated');
+    }
+
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Remove member error:', err);
+    res.status(500).json({ error: 'Không thể cập nhật thành viên nhóm.' });
+  }
 });
 
 // Set nickname for a member in a conversation
-app.patch('/api/conversations/:id/nicknames', requireAuth, (req, res) => {
-  const convId = Number(req.params.id);
-  const targetUserId = Number(req.body?.targetUserId);
-  const nickname = String(req.body?.nickname || '').trim().slice(0, 40);
+app.patch('/api/conversations/:id/nicknames', requireAuth, async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    const targetUserId = Number(req.body?.targetUserId);
+    const nickname = String(req.body?.nickname || '').trim().slice(0, 40);
 
-  if (!convId || !isConversationMember(convId, req.user.id)) {
-    return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
+    if (!convId || !(await isConversationMember(convId, req.user.id))) {
+      return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
+    }
+    if (!targetUserId || !(await isConversationMember(convId, targetUserId))) {
+      return res.status(404).json({ error: 'Người dùng không thuộc cuộc trò chuyện này.' });
+    }
+
+    await queryRun(
+      'UPDATE conversation_members SET nickname = ? WHERE conversation_id = ? AND user_id = ?',
+      [nickname, convId, targetUserId]
+    );
+
+    const targetUser = await getUserById(targetUserId);
+    const targetLabel = targetUser ? targetUser.display_name : 'thành viên';
+    const sysText = nickname
+      ? `${req.user.displayName} đã đặt biệt danh cho ${targetLabel} là "${nickname}"`
+      : `${req.user.displayName} đã xóa biệt danh của ${targetLabel}`;
+    const sysMsg = await createSystemMessage(convId, req.user.id, sysText, 'system');
+
+    if (io) io.to(`conv:${convId}`).emit('message:new', sysMsg);
+    await emitConversationUpdate(convId, 'conversation:updated');
+
+    res.json({
+      ok: true,
+      conversation: enrichConversationForViewer(await getConversationDetail(convId, req.user.id)),
+    });
+  } catch (err) {
+    console.error('Set nickname error:', err);
+    res.status(500).json({ error: 'Không thể đặt biệt danh.' });
   }
-  if (!targetUserId || !isConversationMember(convId, targetUserId)) {
-    return res.status(404).json({ error: 'Người dùng không thuộc cuộc trò chuyện này.' });
-  }
-
-  db.prepare('UPDATE conversation_members SET nickname = ? WHERE conversation_id = ? AND user_id = ?').run(
-    nickname,
-    convId,
-    targetUserId
-  );
-
-  const targetUser = getUserById(targetUserId);
-  const targetLabel = targetUser ? targetUser.display_name : 'thành viên';
-  const sysText = nickname
-    ? `${req.user.displayName} đã đặt biệt danh cho ${targetLabel} là "${nickname}"`
-    : `${req.user.displayName} đã xóa biệt danh của ${targetLabel}`;
-  const sysMsg = createSystemMessage(convId, req.user.id, sysText, 'system');
-
-  if (io) {
-    io.to(`conv:${convId}`).emit('message:new', sysMsg);
-  }
-  emitConversationUpdate(convId, 'conversation:updated');
-
-  res.json({
-    ok: true,
-    conversation: enrichConversationForViewer(getConversationDetail(convId, req.user.id)),
-  });
 });
 
 // Update room theme & wallpaper
-app.patch('/api/conversations/:id/theme', requireAuth, (req, res) => {
-  const convId = Number(req.params.id);
-  if (!convId || !isConversationMember(convId, req.user.id)) {
-    return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
-  }
-  const conv = db.prepare('SELECT id, theme_id, wallpaper_url FROM conversations WHERE id = ?').get(convId);
-  if (!conv) {
-    return res.status(404).json({ error: 'Không tìm thấy cuộc trò chuyện.' });
-  }
-
-  let nextTheme = conv.theme_id || 'default';
-  let nextWallpaper = conv.wallpaper_url || '';
-  const themeChanged = typeof req.body?.themeId === 'string' && req.body.themeId !== nextTheme;
-  const wallpaperChanged = typeof req.body?.wallpaperUrl === 'string' && req.body.wallpaperUrl !== nextWallpaper;
-
-  if (typeof req.body?.themeId === 'string') {
-    if (!Object.prototype.hasOwnProperty.call(ALLOWED_THEMES, req.body.themeId)) {
-      return res.status(400).json({ error: 'Chủ đề màu sắc không hợp lệ.' });
+app.patch('/api/conversations/:id/theme', requireAuth, async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    if (!convId || !(await isConversationMember(convId, req.user.id))) {
+      return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
     }
-    nextTheme = req.body.themeId;
-  }
-
-  if (typeof req.body?.wallpaperUrl === 'string') {
-    if (!isValidWallpaperUrl(req.body.wallpaperUrl)) {
-      return res.status(400).json({ error: 'Hình nền không hợp lệ.' });
+    const conv = await queryGet('SELECT id, theme_id, wallpaper_url FROM conversations WHERE id = ?', [
+      convId,
+    ]);
+    if (!conv) {
+      return res.status(404).json({ error: 'Không tìm thấy cuộc trò chuyện.' });
     }
-    nextWallpaper = req.body.wallpaperUrl;
+
+    let nextTheme = conv.theme_id || 'default';
+    let nextWallpaper = conv.wallpaper_url || '';
+    const themeChanged = typeof req.body?.themeId === 'string' && req.body.themeId !== nextTheme;
+    const wallpaperChanged =
+      typeof req.body?.wallpaperUrl === 'string' && req.body.wallpaperUrl !== nextWallpaper;
+
+    if (typeof req.body?.themeId === 'string') {
+      if (!Object.prototype.hasOwnProperty.call(ALLOWED_THEMES, req.body.themeId)) {
+        return res.status(400).json({ error: 'Chủ đề màu sắc không hợp lệ.' });
+      }
+      nextTheme = req.body.themeId;
+    }
+
+    if (typeof req.body?.wallpaperUrl === 'string') {
+      if (!isValidWallpaperUrl(req.body.wallpaperUrl)) {
+        return res.status(400).json({ error: 'Hình nền không hợp lệ.' });
+      }
+      nextWallpaper = req.body.wallpaperUrl;
+    }
+
+    await queryRun('UPDATE conversations SET theme_id = ?, wallpaper_url = ?, updated_at = ? WHERE id = ?', [
+      nextTheme,
+      nextWallpaper,
+      nowUtc(),
+      convId,
+    ]);
+
+    if (themeChanged || wallpaperChanged) {
+      const actor = await getMemberEffectiveName(convId, req.user.id, req.user.displayName);
+      const text = themeChanged
+        ? `🎨 ${actor} đã đổi chủ đề phòng chat thành "${ALLOWED_THEMES[nextTheme]}"`
+        : `🖼️ ${actor} đã cập nhật hình nền phòng chat`;
+      const sysMsg = await createSystemMessage(convId, req.user.id, text, 'system');
+      if (io) io.to(`conv:${convId}`).emit('message:new', sysMsg);
+    }
+
+    await emitConversationUpdate(convId, 'conversation:updated');
+    res.json({
+      ok: true,
+      conversation: enrichConversationForViewer(await getConversationDetail(convId, req.user.id)),
+    });
+  } catch (err) {
+    console.error('Update theme error:', err);
+    res.status(500).json({ error: 'Không thể cập nhật chủ đề phòng chat.' });
   }
-
-  db.prepare(
-    "UPDATE conversations SET theme_id = ?, wallpaper_url = ?, updated_at = datetime('now') WHERE id = ?"
-  ).run(nextTheme, nextWallpaper, convId);
-
-  if (themeChanged || wallpaperChanged) {
-    const memberMeta = db
-      .prepare(
-        `SELECT cm.nickname, u.display_name
-         FROM conversation_members cm
-         JOIN users u ON u.id = cm.user_id
-         WHERE cm.conversation_id = ? AND cm.user_id = ?`
-      )
-      .get(convId, req.user.id);
-    const actor = memberMeta?.nickname || memberMeta?.display_name || req.user.displayName;
-    const text = themeChanged
-      ? `🎨 ${actor} đã đổi chủ đề phòng chat thành "${ALLOWED_THEMES[nextTheme]}"`
-      : `🖼️ ${actor} đã cập nhật hình nền phòng chat`;
-    const sysMsg = createSystemMessage(convId, req.user.id, text, 'system');
-    if (io) io.to(`conv:${convId}`).emit('message:new', sysMsg);
-  }
-
-  emitConversationUpdate(convId, 'conversation:updated');
-  res.json({
-    ok: true,
-    conversation: enrichConversationForViewer(getConversationDetail(convId, req.user.id)),
-  });
 });
 
 // Media Gallery: Images, Files/Audio, Links (excluding deleted/expired)
-app.get('/api/conversations/:id/media', requireAuth, (req, res) => {
-  const convId = Number(req.params.id);
-  if (!isConversationMember(convId, req.user.id)) {
-    return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
-  }
-  sweepExpiredMessages();
-
-  const baseSelect = `
-    SELECT m.id, m.msg_type, m.content, m.file_url, m.file_name, m.file_size, m.created_at,
-           COALESCE(NULLIF(cm.nickname, ''), u.display_name) AS sender_name
-    FROM messages m
-    JOIN users u ON u.id = m.sender_id
-    LEFT JOIN conversation_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = m.sender_id
-    WHERE m.conversation_id = ? AND m.is_deleted = 0
-  `;
-
-  const imageRows = db
-    .prepare(`${baseSelect} AND m.msg_type = 'image' AND m.file_url IS NOT NULL ORDER BY m.id DESC LIMIT 60`)
-    .all(convId);
-  const images = imageRows.map((r) => ({
-    messageId: r.id,
-    url: r.file_url,
-    fileName: r.file_name || 'Hình ảnh',
-    fileSize: r.file_size || 0,
-    senderName: r.sender_name,
-    createdAt: r.created_at,
-  }));
-
-  const fileRows = db
-    .prepare(`${baseSelect} AND m.msg_type IN ('file', 'audio') AND m.file_url IS NOT NULL ORDER BY m.id DESC LIMIT 60`)
-    .all(convId);
-  const files = fileRows.map((r) => ({
-    messageId: r.id,
-    url: r.file_url,
-    fileName: r.file_name || (r.msg_type === 'audio' ? 'Tin nhắn thoại' : 'Tệp đính kèm'),
-    fileSize: r.file_size || 0,
-    msgType: r.msg_type,
-    senderName: r.sender_name,
-    createdAt: r.created_at,
-  }));
-
-  const linkRows = db
-    .prepare(`${baseSelect} AND m.msg_type IN ('text', 'image', 'file') AND (m.content LIKE '%http://%' OR m.content LIKE '%https://%') ORDER BY m.id DESC LIMIT 100`)
-    .all(convId);
-  const links = [];
-  const seen = new Set();
-  const urlRe = /https?:\/\/[^\s<>]+/g;
-  for (const r of linkRows) {
-    const matches = String(r.content || '').match(urlRe) || [];
-    for (const rawUrl of matches) {
-      const cleaned = rawUrl.replace(/[.,;!?)]+$/, '');
-      try {
-        const parsed = new URL(cleaned);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
-        const key = `${r.id}:${parsed.href}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        links.push({
-          messageId: r.id,
-          url: parsed.href,
-          host: parsed.hostname.replace(/^www\./, ''),
-          snippet: String(r.content || '').slice(0, 120),
-          senderName: r.sender_name,
-          createdAt: r.created_at,
-        });
-        if (links.length >= 60) break;
-      } catch {
-        // skip invalid URLs
-      }
+app.get('/api/conversations/:id/media', requireAuth, async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    if (!(await isConversationMember(convId, req.user.id))) {
+      return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
     }
-    if (links.length >= 60) break;
-  }
+    await sweepExpiredMessages();
 
-  res.json({ images, files, links });
+    const baseSelect = `
+      SELECT m.id, m.msg_type, m.content, m.file_url, m.file_name, m.file_size, m.created_at,
+             COALESCE(NULLIF(cm.nickname, ''), u.display_name) AS sender_name
+      FROM messages m
+      JOIN users u ON u.id = m.sender_id
+      LEFT JOIN conversation_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = m.sender_id
+      WHERE m.conversation_id = ? AND m.is_deleted = 0
+    `;
+
+    const imageRows = await queryAll(
+      `${baseSelect} AND m.msg_type = 'image' AND m.file_url IS NOT NULL ORDER BY m.id DESC LIMIT 60`,
+      [convId]
+    );
+    const images = imageRows.map((r) => ({
+      messageId: Number(r.id),
+      url: r.file_url,
+      fileName: r.file_name || 'Hình ảnh',
+      fileSize: Number(r.file_size || 0),
+      senderName: r.sender_name,
+      createdAt: r.created_at,
+    }));
+
+    const fileRows = await queryAll(
+      `${baseSelect} AND m.msg_type IN ('file', 'audio') AND m.file_url IS NOT NULL ORDER BY m.id DESC LIMIT 60`,
+      [convId]
+    );
+    const files = fileRows.map((r) => ({
+      messageId: Number(r.id),
+      url: r.file_url,
+      fileName: r.file_name || (r.msg_type === 'audio' ? 'Tin nhắn thoại' : 'Tệp đính kèm'),
+      fileSize: Number(r.file_size || 0),
+      msgType: r.msg_type,
+      senderName: r.sender_name,
+      createdAt: r.created_at,
+    }));
+
+    const linkRows = await queryAll(
+      `${baseSelect} AND m.msg_type IN ('text', 'image', 'file') AND (LOWER(m.content) LIKE '%http://%' OR LOWER(m.content) LIKE '%https://%') ORDER BY m.id DESC LIMIT 100`,
+      [convId]
+    );
+    const links = [];
+    const seen = new Set();
+    const urlRe = /https?:\/\/[^\s<>]+/g;
+    for (const r of linkRows) {
+      const matches = String(r.content || '').match(urlRe) || [];
+      for (const rawUrl of matches) {
+        const cleaned = rawUrl.replace(/[.,;!?)]+$/, '');
+        try {
+          const parsed = new URL(cleaned);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+          const key = `${r.id}:${parsed.href}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          links.push({
+            messageId: Number(r.id),
+            url: parsed.href,
+            host: parsed.hostname.replace(/^www\./, ''),
+            snippet: String(r.content || '').slice(0, 120),
+            senderName: r.sender_name,
+            createdAt: r.created_at,
+          });
+          if (links.length >= 60) break;
+        } catch {
+          // skip invalid URLs
+        }
+      }
+      if (links.length >= 60) break;
+    }
+
+    res.json({ images, files, links });
+  } catch (err) {
+    console.error('Media gallery error:', err);
+    res.status(500).json({ error: 'Không thể tải kho ảnh/tệp/link.' });
+  }
 });
 
 // Messages list (with pagination & search)
-app.get('/api/conversations/:id/messages', requireAuth, (req, res) => {
-  const convId = Number(req.params.id);
-  if (!isConversationMember(convId, req.user.id)) {
-    return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
-  }
-  sweepExpiredMessages();
+app.get('/api/conversations/:id/messages', requireAuth, async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    if (!(await isConversationMember(convId, req.user.id))) {
+      return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
+    }
+    await sweepExpiredMessages();
 
-  const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
-  const before = Number(req.query.before) || 0;
-  const q = String(req.query.q || '').trim();
+    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+    const before = Number(req.query.before) || 0;
+    const q = String(req.query.q || '').trim();
 
-  let rows;
-  if (q) {
-    rows = db
-      .prepare(
+    let rows;
+    if (q) {
+      rows = await queryAll(
         `SELECT * FROM messages
-         WHERE conversation_id = ? AND is_deleted = 0 AND content LIKE ?
-         ORDER BY id DESC LIMIT ?`
-      )
-      .all(convId, `%${q}%`, limit);
-  } else if (before > 0) {
-    rows = db
-      .prepare(
+         WHERE conversation_id = ? AND is_deleted = 0 AND LOWER(content) LIKE LOWER(?)
+         ORDER BY id DESC LIMIT ?`,
+        [convId, `%${q}%`, limit]
+      );
+    } else if (before > 0) {
+      rows = await queryAll(
         `SELECT * FROM messages
          WHERE conversation_id = ? AND id < ?
-         ORDER BY id DESC LIMIT ?`
-      )
-      .all(convId, before, limit);
-  } else {
-    rows = db
-      .prepare(
+         ORDER BY id DESC LIMIT ?`,
+        [convId, before, limit]
+      );
+    } else {
+      rows = await queryAll(
         `SELECT * FROM messages
          WHERE conversation_id = ?
-         ORDER BY id DESC LIMIT ?`
-      )
-      .all(convId, limit);
+         ORDER BY id DESC LIMIT ?`,
+        [convId, limit]
+      );
+    }
+
+    const hasMore = rows.length === limit && !q;
+    const messages = await Promise.all(rows.reverse().map(formatMessage));
+    res.json({ messages, hasMore });
+  } catch (err) {
+    console.error('Messages list error:', err);
+    res.status(500).json({ error: 'Không thể tải tin nhắn.' });
   }
-
-  const hasMore = rows.length === limit && !q;
-  const messages = rows.reverse().map(formatMessage);
-  res.json({ messages, hasMore });
 });
-
-function isSafeImageUploadUrl(val) {
-  if (typeof val !== 'string' || !val.startsWith('/uploads/') || val.includes('..')) return false;
-  const ext = path.extname(val).toLowerCase();
-  return SAFE_INLINE_IMAGE_EXTS.has(ext);
-}
 
 // Custom Stickers CRUD
-app.get('/api/stickers', requireAuth, (_req, res) => {
-  res.json({ stickers: getCustomStickers() });
+app.get('/api/stickers', requireAuth, async (_req, res) => {
+  try {
+    res.json({ stickers: await getCustomStickers() });
+  } catch (err) {
+    console.error('List stickers error:', err);
+    res.status(500).json({ error: 'Không thể tải sticker.' });
+  }
 });
 
-app.post('/api/stickers', requireAuth, (req, res) => {
-  const label = String(req.body?.label || '').trim().slice(0, 30);
-  const imageUrl = String(req.body?.imageUrl || '').trim();
+app.post('/api/stickers', requireAuth, async (req, res) => {
+  try {
+    const label = String(req.body?.label || '').trim().slice(0, 30);
+    const imageUrl = String(req.body?.imageUrl || '').trim();
 
-  if (label.length < 1) {
-    return res.status(400).json({ error: 'Vui lòng nhập tên ngắn cho sticker.' });
-  }
-  if (!isSafeImageUploadUrl(imageUrl)) {
-    return res.status(400).json({ error: 'Đường dẫn ảnh sticker không hợp lệ.' });
-  }
+    if (label.length < 1) {
+      return res.status(400).json({ error: 'Vui lòng nhập tên ngắn cho sticker.' });
+    }
+    if (!isSafeImageUploadUrl(imageUrl)) {
+      return res.status(400).json({ error: 'Đường dẫn ảnh sticker không hợp lệ.' });
+    }
 
-  const insertRes = db
-    .prepare('INSERT INTO custom_stickers (label, image_url, created_by) VALUES (?, ?, ?)')
-    .run(label, imageUrl, req.user.id);
-  const stickers = getCustomStickers();
-  const created = stickers.find((s) => s.id === Number(insertRes.lastInsertRowid)) || null;
+    const stickerId = await insertReturningId(
+      'INSERT INTO custom_stickers (label, image_url, created_by, created_at) VALUES (?, ?, ?, ?)',
+      [label, imageUrl, req.user.id, nowUtc()]
+    );
+    const stickers = await getCustomStickers();
+    const created = stickers.find((s) => s.id === stickerId) || null;
 
-  if (io) {
-    io.emit('stickers:updated', { stickers });
+    if (io) io.emit('stickers:updated', { stickers });
+    res.status(201).json({ sticker: created, stickers });
+  } catch (err) {
+    console.error('Create sticker error:', err);
+    res.status(500).json({ error: 'Không thể tạo sticker.' });
   }
-  res.status(201).json({ sticker: created, stickers });
 });
 
-app.delete('/api/stickers/:id', requireAuth, (req, res) => {
-  const stickerId = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM custom_stickers WHERE id = ?').get(stickerId);
-  if (!existing) {
-    return res.status(404).json({ error: 'Không tìm thấy sticker.' });
-  }
-  if (existing.created_by !== req.user.id && req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'Chỉ người tạo hoặc Admin mới được xóa sticker này.' });
-  }
+app.delete('/api/stickers/:id', requireAuth, async (req, res) => {
+  try {
+    const stickerId = Number(req.params.id);
+    const existing = await queryGet('SELECT * FROM custom_stickers WHERE id = ?', [stickerId]);
+    if (!existing) {
+      return res.status(404).json({ error: 'Không tìm thấy sticker.' });
+    }
+    if (Number(existing.created_by) !== req.user.id && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Chỉ người tạo hoặc Admin mới được xóa sticker này.' });
+    }
 
-  db.prepare('DELETE FROM custom_stickers WHERE id = ?').run(stickerId);
-  const stickers = getCustomStickers();
-  if (io) {
-    io.emit('stickers:updated', { stickers });
+    await queryRun('DELETE FROM custom_stickers WHERE id = ?', [stickerId]);
+    const stickers = await getCustomStickers();
+    if (io) io.emit('stickers:updated', { stickers });
+    res.json({ ok: true, stickers });
+  } catch (err) {
+    console.error('Delete sticker error:', err);
+    res.status(500).json({ error: 'Không thể xóa sticker.' });
   }
-  res.json({ ok: true, stickers });
 });
 
-// File upload
+// File upload (stored in DB for 100% persistence on Render/PostgreSQL)
 app.post('/api/upload', requireAuth, (req, res) => {
-  upload.single('file')(req, res, (err) => {
+  upload.single('file')(req, res, async (err) => {
     if (err) {
       if (err.code === 'LIMIT_FILE_SIZE') {
         return res.status(413).json({ error: 'Tệp quá lớn (tối đa 15MB).' });
@@ -1090,19 +1262,38 @@ app.post('/api/upload', requireAuth, (req, res) => {
       return res.status(400).json({ error: 'Vui lòng chọn tệp để gửi.' });
     }
 
-    const fileName = fixUtf8Filename(req.file.originalname);
-    const ext = path.extname(req.file.filename).toLowerCase();
-    const mime = req.file.mimetype || '';
-    const isSafeImage = SAFE_INLINE_IMAGE_EXTS.has(ext) && mime.startsWith('image/');
-    const isSafeAudio = SAFE_INLINE_AUDIO_EXTS.has(ext) && (mime.startsWith('audio/') || mime === 'video/webm');
-    const msgType = isSafeImage ? 'image' : isSafeAudio ? 'audio' : 'file';
+    try {
+      const ext = path
+        .extname(req.file.originalname || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9.]/g, '')
+        .slice(0, 12);
+      const filename = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
+      const fileName = fixUtf8Filename(req.file.originalname);
+      const mime = req.file.mimetype || MIME_BY_EXT[ext] || 'application/octet-stream';
+      const isSafeImage = SAFE_INLINE_IMAGE_EXTS.has(ext) && mime.startsWith('image/');
+      const isSafeAudio =
+        SAFE_INLINE_AUDIO_EXTS.has(ext) && (mime.startsWith('audio/') || mime === 'video/webm');
+      const msgType = isSafeImage ? 'image' : isSafeAudio ? 'audio' : 'file';
 
-    res.status(201).json({
-      url: `/uploads/${req.file.filename}`,
-      fileName,
-      fileSize: req.file.size,
-      msgType,
-    });
+      await saveStoredFile({
+        filename,
+        originalName: fileName,
+        mimeType: mime,
+        size: req.file.size,
+        data: req.file.buffer,
+      });
+
+      res.status(201).json({
+        url: `/uploads/${filename}`,
+        fileName,
+        fileSize: req.file.size,
+        msgType,
+      });
+    } catch (saveErr) {
+      console.error('Upload save error:', saveErr);
+      res.status(500).json({ error: 'Không thể lưu tệp tải lên.' });
+    }
   });
 });
 
@@ -1124,13 +1315,13 @@ function attachSocketIO(server) {
     cors: { origin: false },
   });
 
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     try {
       const token = socket.handshake.auth?.token;
       if (!token) return next(new Error('Chưa xác thực.'));
       const payload = verifyToken(token);
-      const userRow = getUserById(payload.sub);
-      if (!userRow || userRow.is_active !== 1) {
+      const userRow = await getUserById(payload.sub);
+      if (!userRow || Number(userRow.is_active) !== 1) {
         return next(new Error('Tài khoản không hợp lệ hoặc đã bị khóa.'));
       }
       socket.user = sanitizeUser(userRow);
@@ -1140,7 +1331,7 @@ function attachSocketIO(server) {
     }
   });
 
-  io.on('connection', (socket) => {
+  io.on('connection', async (socket) => {
     const userId = socket.user.id;
     if (!onlineUsers.has(userId)) {
       onlineUsers.set(userId, new Set());
@@ -1148,27 +1339,30 @@ function attachSocketIO(server) {
     onlineUsers.get(userId).add(socket.id);
 
     socket.join(`user:${userId}`);
-    const userConvRows = db
-      .prepare('SELECT conversation_id FROM conversation_members WHERE user_id = ?')
-      .all(userId);
-    for (const row of userConvRows) {
-      socket.join(`conv:${row.conversation_id}`);
+    try {
+      const userConvRows = await queryAll(
+        'SELECT conversation_id FROM conversation_members WHERE user_id = ?',
+        [userId]
+      );
+      for (const row of userConvRows) {
+        socket.join(`conv:${row.conversation_id}`);
+      }
+      socket.emit('call:active-list', {
+        calls: userConvRows
+          .map((r) => callManager.getCallSummary(r.conversation_id))
+          .filter(Boolean),
+      });
+    } catch (err) {
+      console.error('Socket init rooms error:', err);
     }
 
     broadcastPresence();
 
-    // Sync any ongoing calls in user's conversations
-    socket.emit('call:active-list', {
-      calls: userConvRows
-        .map((r) => callManager.getCallSummary(r.conversation_id))
-        .filter(Boolean),
-    });
-
     // ----- Messaging Events -----
-    socket.on('message:send', (payload, cb) => {
+    socket.on('message:send', async (payload, cb) => {
       try {
         const convId = Number(payload?.conversationId);
-        if (!convId || !isConversationMember(convId, userId)) {
+        if (!convId || !(await isConversationMember(convId, userId))) {
           return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
         }
 
@@ -1176,7 +1370,10 @@ function attachSocketIO(server) {
           ? payload.msgType
           : 'text';
         const content = String(payload?.content || '').trim().slice(0, 4000);
-        const fileUrl = typeof payload?.fileUrl === 'string' && payload.fileUrl.startsWith('/uploads/') ? payload.fileUrl : null;
+        const fileUrl =
+          typeof payload?.fileUrl === 'string' && payload.fileUrl.startsWith('/uploads/')
+            ? payload.fileUrl
+            : null;
         const fileName = payload?.fileName ? String(payload.fileName).slice(0, 200) : null;
         const fileSize = Number.isFinite(Number(payload?.fileSize)) ? Number(payload.fileSize) : null;
         let replyToId = payload?.replyToId ? Number(payload.replyToId) : null;
@@ -1196,30 +1393,33 @@ function attachSocketIO(server) {
         }
 
         if (replyToId) {
-          const validReply = db
-            .prepare('SELECT id FROM messages WHERE id = ? AND conversation_id = ?')
-            .get(replyToId, convId);
+          const validReply = await queryGet(
+            'SELECT id FROM messages WHERE id = ? AND conversation_id = ?',
+            [replyToId, convId]
+          );
           if (!validReply) replyToId = null;
         }
 
-        const res = db
-          .prepare(
-            `INSERT INTO messages (conversation_id, sender_id, content, msg_type, file_url, file_name, file_size, reply_to_id, ttl_seconds, expires_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          )
-          .run(convId, userId, content, msgType, fileUrl, fileName, fileSize, replyToId, ttlSeconds, expiresAt);
+        const ts = nowUtc();
+        const messageId = await insertReturningId(
+          `INSERT INTO messages (conversation_id, sender_id, content, msg_type, file_url, file_name, file_size, reply_to_id, ttl_seconds, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [convId, userId, content, msgType, fileUrl, fileName, fileSize, replyToId, ttlSeconds, expiresAt, ts]
+        );
 
-        const messageId = Number(res.lastInsertRowid);
-        db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(convId);
-        db.prepare(
-          'UPDATE conversation_members SET last_read_message_id = MAX(last_read_message_id, ?) WHERE conversation_id = ? AND user_id = ?'
-        ).run(messageId, convId, userId);
+        await queryRun('UPDATE conversations SET updated_at = ? WHERE id = ?', [ts, convId]);
+        await queryRun(
+          `UPDATE conversation_members
+           SET last_read_message_id = CASE WHEN last_read_message_id > ? THEN last_read_message_id ELSE ? END
+           WHERE conversation_id = ? AND user_id = ?`,
+          [messageId, messageId, convId, userId]
+        );
 
-        const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId);
-        const formatted = formatMessage(row);
+        const row = await queryGet('SELECT * FROM messages WHERE id = ?', [messageId]);
+        const formatted = await formatMessage(row);
 
         io.to(`conv:${convId}`).emit('message:new', formatted);
-        emitConversationUpdate(convId, 'conversation:updated');
+        await emitConversationUpdate(convId, 'conversation:updated');
 
         cb?.({ ok: true, message: formatted });
       } catch (err) {
@@ -1228,32 +1428,34 @@ function attachSocketIO(server) {
       }
     });
 
-    socket.on('message:delete', (payload, cb) => {
+    socket.on('message:delete', async (payload, cb) => {
       try {
         const messageId = Number(payload?.messageId);
-        const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId);
+        const msg = await queryGet('SELECT * FROM messages WHERE id = ?', [messageId]);
         if (!msg) return cb?.({ ok: false, error: 'Không tìm thấy tin nhắn.' });
-        if (!isConversationMember(msg.conversation_id, userId)) {
+        const convId = Number(msg.conversation_id);
+        if (!(await isConversationMember(convId, userId))) {
           return cb?.({ ok: false, error: 'Không có quyền truy cập.' });
         }
 
-        const freshUser = getUserById(userId);
-        const canDelete = msg.sender_id === userId || (freshUser && freshUser.role === 'admin');
+        const freshUser = await getUserById(userId);
+        const canDelete = Number(msg.sender_id) === userId || (freshUser && freshUser.role === 'admin');
         if (!canDelete) {
           return cb?.({ ok: false, error: 'Bạn chỉ có thể thu hồi tin nhắn của chính mình.' });
         }
 
-        db.prepare("UPDATE messages SET is_deleted = 1, is_pinned = 0, pinned_at = NULL, content = '', file_url = NULL, file_name = NULL, file_size = NULL WHERE id = ?").run(
-          messageId
+        await queryRun(
+          "UPDATE messages SET is_deleted = 1, is_pinned = 0, pinned_at = NULL, content = '', file_url = NULL, file_name = NULL, file_size = NULL WHERE id = ?",
+          [messageId]
         );
-        db.prepare('DELETE FROM message_reactions WHERE message_id = ?').run(messageId);
+        await queryRun('DELETE FROM message_reactions WHERE message_id = ?', [messageId]);
 
-        io.to(`conv:${msg.conversation_id}`).emit('message:deleted', {
+        io.to(`conv:${convId}`).emit('message:deleted', {
           messageId,
-          conversationId: msg.conversation_id,
-          pinnedMessages: getPinnedMessages(msg.conversation_id),
+          conversationId: convId,
+          pinnedMessages: await getPinnedMessages(convId),
         });
-        emitConversationUpdate(msg.conversation_id, 'conversation:updated');
+        await emitConversationUpdate(convId, 'conversation:updated');
         cb?.({ ok: true });
       } catch (err) {
         console.error('message:delete error:', err);
@@ -1261,7 +1463,7 @@ function attachSocketIO(server) {
       }
     });
 
-    socket.on('message:edit', (payload, cb) => {
+    socket.on('message:edit', async (payload, cb) => {
       try {
         const messageId = Number(payload?.messageId);
         const content = String(payload?.content || '').trim().slice(0, 4000);
@@ -1269,27 +1471,29 @@ function attachSocketIO(server) {
           return cb?.({ ok: false, error: 'Nội dung chỉnh sửa không được để trống.' });
         }
 
-        const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId);
-        if (!msg || msg.is_deleted === 1) {
+        const msg = await queryGet('SELECT * FROM messages WHERE id = ?', [messageId]);
+        if (!msg || Number(msg.is_deleted) === 1) {
           return cb?.({ ok: false, error: 'Không tìm thấy tin nhắn.' });
         }
-        if (!isConversationMember(msg.conversation_id, userId) || msg.sender_id !== userId) {
+        const convId = Number(msg.conversation_id);
+        if (!(await isConversationMember(convId, userId)) || Number(msg.sender_id) !== userId) {
           return cb?.({ ok: false, error: 'Bạn chỉ có thể sửa tin nhắn của chính mình.' });
         }
         if (msg.msg_type !== 'text') {
           return cb?.({ ok: false, error: 'Chỉ sửa được tin nhắn văn bản.' });
         }
 
-        db.prepare("UPDATE messages SET content = ?, edited_at = datetime('now') WHERE id = ?").run(
+        await queryRun('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?', [
           content,
-          messageId
-        );
-        const updated = formatMessage(db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId));
-        io.to(`conv:${msg.conversation_id}`).emit('message:edited', {
-          conversationId: msg.conversation_id,
+          nowUtc(),
+          messageId,
+        ]);
+        const updated = await formatMessage(await queryGet('SELECT * FROM messages WHERE id = ?', [messageId]));
+        io.to(`conv:${convId}`).emit('message:edited', {
+          conversationId: convId,
           message: updated,
         });
-        emitConversationUpdate(msg.conversation_id, 'conversation:updated');
+        await emitConversationUpdate(convId, 'conversation:updated');
         cb?.({ ok: true, message: updated });
       } catch (err) {
         console.error('message:edit error:', err);
@@ -1297,11 +1501,12 @@ function attachSocketIO(server) {
       }
     });
 
-    socket.on('message:pin', (payload, cb) => {
+    socket.on('message:pin', async (payload, cb) => {
       try {
         const messageId = Number(payload?.messageId);
-        const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId);
-        if (!msg || msg.is_deleted === 1 || !isConversationMember(msg.conversation_id, userId)) {
+        const msg = await queryGet('SELECT * FROM messages WHERE id = ?', [messageId]);
+        const convId = Number(msg?.conversation_id);
+        if (!msg || Number(msg.is_deleted) === 1 || !(await isConversationMember(convId, userId))) {
           return cb?.({ ok: false, error: 'Không thể ghim tin nhắn này.' });
         }
         if (msg.msg_type === 'system' || msg.msg_type === 'call') {
@@ -1311,34 +1516,36 @@ function attachSocketIO(server) {
           return cb?.({ ok: false, error: 'Không thể ghim tin nhắn tự hủy.' });
         }
 
-        const nextPinned = msg.is_pinned === 1 ? 0 : 1;
+        const nextPinned = Number(msg.is_pinned) === 1 ? 0 : 1;
         if (nextPinned === 1) {
-          db.prepare("UPDATE messages SET is_pinned = 1, pinned_by = ?, pinned_at = datetime('now') WHERE id = ?").run(
+          await queryRun('UPDATE messages SET is_pinned = 1, pinned_by = ?, pinned_at = ? WHERE id = ?', [
             userId,
-            messageId
-          );
-          const freshUser = getUserById(userId);
-          const sysMsg = createSystemMessage(
-            msg.conversation_id,
+            nowUtc(),
+            messageId,
+          ]);
+          const freshUser = await getUserById(userId);
+          const sysMsg = await createSystemMessage(
+            convId,
             userId,
             `${freshUser?.display_name || 'Một thành viên'} đã ghim một tin nhắn`,
             'system'
           );
-          io.to(`conv:${msg.conversation_id}`).emit('message:new', sysMsg);
+          io.to(`conv:${convId}`).emit('message:new', sysMsg);
         } else {
-          db.prepare('UPDATE messages SET is_pinned = 0, pinned_by = NULL, pinned_at = NULL WHERE id = ?').run(
-            messageId
+          await queryRun(
+            'UPDATE messages SET is_pinned = 0, pinned_by = NULL, pinned_at = NULL WHERE id = ?',
+            [messageId]
           );
         }
 
-        const pinnedMessages = getPinnedMessages(msg.conversation_id);
-        io.to(`conv:${msg.conversation_id}`).emit('message:pinned', {
-          conversationId: msg.conversation_id,
+        const pinnedMessages = await getPinnedMessages(convId);
+        io.to(`conv:${convId}`).emit('message:pinned', {
+          conversationId: convId,
           messageId,
           isPinned: nextPinned === 1,
           pinnedMessages,
         });
-        emitConversationUpdate(msg.conversation_id, 'conversation:updated');
+        await emitConversationUpdate(convId, 'conversation:updated');
         cb?.({ ok: true, isPinned: nextPinned === 1, pinnedMessages });
       } catch (err) {
         console.error('message:pin error:', err);
@@ -1346,10 +1553,10 @@ function attachSocketIO(server) {
       }
     });
 
-    socket.on('poll:create', (payload, cb) => {
+    socket.on('poll:create', async (payload, cb) => {
       try {
         const convId = Number(payload?.conversationId);
-        if (!convId || !isConversationMember(convId, userId)) {
+        if (!convId || !(await isConversationMember(convId, userId))) {
           return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
         }
         const question = String(payload?.question || '').trim().slice(0, 200);
@@ -1372,25 +1579,28 @@ function attachSocketIO(server) {
           return cb?.({ ok: false, error: 'Bình chọn cần từ 2 đến 8 lựa chọn khác nhau.' });
         }
 
-        const msgRes = db
-          .prepare(
-            "INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (?, ?, ?, 'poll')"
-          )
-          .run(convId, userId, question);
-        const messageId = Number(msgRes.lastInsertRowid);
+        const ts = nowUtc();
+        const messageId = await insertReturningId(
+          "INSERT INTO messages (conversation_id, sender_id, content, msg_type, created_at) VALUES (?, ?, ?, 'poll', ?)",
+          [convId, userId, question, ts]
+        );
 
-        db.prepare(
-          'INSERT INTO polls (message_id, conversation_id, question, options_json, allow_multiple, created_by) VALUES (?, ?, ?, ?, ?, ?)'
-        ).run(messageId, convId, question, JSON.stringify(options), allowMultiple ? 1 : 0, userId);
+        await queryRun(
+          'INSERT INTO polls (message_id, conversation_id, question, options_json, allow_multiple, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [messageId, convId, question, JSON.stringify(options), allowMultiple ? 1 : 0, userId, ts]
+        );
 
-        db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(convId);
-        db.prepare(
-          'UPDATE conversation_members SET last_read_message_id = MAX(last_read_message_id, ?) WHERE conversation_id = ? AND user_id = ?'
-        ).run(messageId, convId, userId);
+        await queryRun('UPDATE conversations SET updated_at = ? WHERE id = ?', [ts, convId]);
+        await queryRun(
+          `UPDATE conversation_members
+           SET last_read_message_id = CASE WHEN last_read_message_id > ? THEN last_read_message_id ELSE ? END
+           WHERE conversation_id = ? AND user_id = ?`,
+          [messageId, messageId, convId, userId]
+        );
 
-        const formatted = formatMessage(db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId));
+        const formatted = await formatMessage(await queryGet('SELECT * FROM messages WHERE id = ?', [messageId]));
         io.to(`conv:${convId}`).emit('message:new', formatted);
-        emitConversationUpdate(convId, 'conversation:updated');
+        await emitConversationUpdate(convId, 'conversation:updated');
         cb?.({ ok: true, message: formatted });
       } catch (err) {
         console.error('poll:create error:', err);
@@ -1398,12 +1608,13 @@ function attachSocketIO(server) {
       }
     });
 
-    socket.on('poll:vote', (payload, cb) => {
+    socket.on('poll:vote', async (payload, cb) => {
       try {
         const pollId = Number(payload?.pollId);
         const optionIndex = Number(payload?.optionIndex);
-        const poll = db.prepare('SELECT * FROM polls WHERE id = ?').get(pollId);
-        if (!poll || !isConversationMember(poll.conversation_id, userId)) {
+        const poll = await queryGet('SELECT * FROM polls WHERE id = ?', [pollId]);
+        const convId = Number(poll?.conversation_id);
+        if (!poll || !(await isConversationMember(convId, userId))) {
           return cb?.({ ok: false, error: 'Không tìm thấy bình chọn.' });
         }
         const optionTexts = JSON.parse(poll.options_json || '[]');
@@ -1411,39 +1622,35 @@ function attachSocketIO(server) {
           return cb?.({ ok: false, error: 'Lựa chọn không hợp lệ.' });
         }
 
-        const existing = db
-          .prepare('SELECT 1 FROM poll_votes WHERE poll_id = ? AND option_index = ? AND user_id = ?')
-          .get(pollId, optionIndex, userId);
+        const existing = await queryGet(
+          'SELECT 1 AS ok FROM poll_votes WHERE poll_id = ? AND option_index = ? AND user_id = ?',
+          [pollId, optionIndex, userId]
+        );
 
-        if (poll.allow_multiple === 0) {
-          db.prepare('DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?').run(pollId, userId);
+        if (Number(poll.allow_multiple) === 0) {
+          await queryRun('DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?', [pollId, userId]);
           if (!existing) {
-            db.prepare('INSERT INTO poll_votes (poll_id, option_index, user_id) VALUES (?, ?, ?)').run(
-              pollId,
-              optionIndex,
-              userId
+            await queryRun(
+              'INSERT INTO poll_votes (poll_id, option_index, user_id, created_at) VALUES (?, ?, ?, ?)',
+              [pollId, optionIndex, userId, nowUtc()]
             );
           }
+        } else if (existing) {
+          await queryRun(
+            'DELETE FROM poll_votes WHERE poll_id = ? AND option_index = ? AND user_id = ?',
+            [pollId, optionIndex, userId]
+          );
         } else {
-          if (existing) {
-            db.prepare('DELETE FROM poll_votes WHERE poll_id = ? AND option_index = ? AND user_id = ?').run(
-              pollId,
-              optionIndex,
-              userId
-            );
-          } else {
-            db.prepare('INSERT INTO poll_votes (poll_id, option_index, user_id) VALUES (?, ?, ?)').run(
-              pollId,
-              optionIndex,
-              userId
-            );
-          }
+          await queryRun(
+            'INSERT INTO poll_votes (poll_id, option_index, user_id, created_at) VALUES (?, ?, ?, ?)',
+            [pollId, optionIndex, userId, nowUtc()]
+          );
         }
 
-        const updatedPoll = getPollByMessageId(poll.message_id);
-        io.to(`conv:${poll.conversation_id}`).emit('poll:updated', {
-          conversationId: poll.conversation_id,
-          messageId: poll.message_id,
+        const updatedPoll = await getPollByMessageId(poll.message_id);
+        io.to(`conv:${convId}`).emit('poll:updated', {
+          conversationId: convId,
+          messageId: Number(poll.message_id),
           poll: updatedPoll,
         });
         cb?.({ ok: true, poll: updatedPoll });
@@ -1453,38 +1660,38 @@ function attachSocketIO(server) {
       }
     });
 
-    socket.on('message:react', (payload, cb) => {
+    socket.on('message:react', async (payload, cb) => {
       try {
         const messageId = Number(payload?.messageId);
         const emoji = String(payload?.emoji || '').trim().slice(0, 8);
         if (!messageId || !emoji) return cb?.({ ok: false });
 
-        const msg = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId);
-        if (!msg || msg.is_deleted === 1 || !isConversationMember(msg.conversation_id, userId)) {
+        const msg = await queryGet('SELECT * FROM messages WHERE id = ?', [messageId]);
+        const convId = Number(msg?.conversation_id);
+        if (!msg || Number(msg.is_deleted) === 1 || !(await isConversationMember(convId, userId))) {
           return cb?.({ ok: false });
         }
 
-        const existing = db
-          .prepare('SELECT 1 FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?')
-          .get(messageId, userId, emoji);
+        const existing = await queryGet(
+          'SELECT 1 AS ok FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?',
+          [messageId, userId, emoji]
+        );
 
         if (existing) {
-          db.prepare('DELETE FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?').run(
-            messageId,
-            userId,
-            emoji
+          await queryRun(
+            'DELETE FROM message_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?',
+            [messageId, userId, emoji]
           );
         } else {
-          db.prepare('INSERT INTO message_reactions (message_id, user_id, emoji) VALUES (?, ?, ?)').run(
-            messageId,
-            userId,
-            emoji
+          await queryRun(
+            'INSERT INTO message_reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)',
+            [messageId, userId, emoji, nowUtc()]
           );
         }
 
-        const reactions = getMessageReactions(messageId);
-        io.to(`conv:${msg.conversation_id}`).emit('message:reactions', {
-          conversationId: msg.conversation_id,
+        const reactions = await getMessageReactions(messageId);
+        io.to(`conv:${convId}`).emit('message:reactions', {
+          conversationId: convId,
           messageId,
           reactions,
         });
@@ -1494,34 +1701,42 @@ function attachSocketIO(server) {
       }
     });
 
-    socket.on('conversation:read', (payload) => {
-      const convId = Number(payload?.conversationId);
-      const lastMessageId = Number(payload?.lastMessageId);
-      if (!convId || !lastMessageId || !isConversationMember(convId, userId)) return;
+    socket.on('conversation:read', async (payload) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        const lastMessageId = Number(payload?.lastMessageId);
+        if (!convId || !lastMessageId || !(await isConversationMember(convId, userId))) return;
 
-      db.prepare(
-        'UPDATE conversation_members SET last_read_message_id = MAX(last_read_message_id, ?) WHERE conversation_id = ? AND user_id = ?'
-      ).run(lastMessageId, convId, userId);
+        await queryRun(
+          `UPDATE conversation_members
+           SET last_read_message_id = CASE WHEN last_read_message_id > ? THEN last_read_message_id ELSE ? END
+           WHERE conversation_id = ? AND user_id = ?`,
+          [lastMessageId, lastMessageId, convId, userId]
+        );
 
-      const memberRow = db
-        .prepare('SELECT last_read_message_id FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
-        .get(convId, userId);
-      io.to(`conv:${convId}`).emit('conversation:seen', {
-        conversationId: convId,
-        userId,
-        lastReadMessageId: memberRow ? memberRow.last_read_message_id : lastMessageId,
-      });
+        const memberRow = await queryGet(
+          'SELECT last_read_message_id FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+          [convId, userId]
+        );
+        io.to(`conv:${convId}`).emit('conversation:seen', {
+          conversationId: convId,
+          userId,
+          lastReadMessageId: memberRow ? Number(memberRow.last_read_message_id) : lastMessageId,
+        });
 
-      const detail = enrichConversationForViewer(getConversationDetail(convId, userId));
-      if (detail) {
-        io.to(`user:${userId}`).emit('conversation:updated', detail);
+        const detail = enrichConversationForViewer(await getConversationDetail(convId, userId));
+        if (detail) {
+          io.to(`user:${userId}`).emit('conversation:updated', detail);
+        }
+      } catch (err) {
+        console.error('conversation:read error:', err);
       }
     });
 
-    // ----- Group 3: Interactive Activities (Watch Together, Cờ Caro, Whiteboard) -----
-    socket.on('activity:get', (payload, cb) => {
+    // ----- Group 3: Interactive Activities -----
+    socket.on('activity:get', async (payload, cb) => {
       const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) {
+      if (!convId || !(await isConversationMember(convId, userId))) {
         return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
       }
       cb?.({
@@ -1532,33 +1747,37 @@ function attachSocketIO(server) {
       });
     });
 
-    // Watch Together
-    socket.on('watch:set-video', (payload, cb) => {
-      const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) {
-        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+    socket.on('watch:set-video', async (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !(await isConversationMember(convId, userId))) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const freshUser = sanitizeUser(await getUserById(userId));
+        const watch = activityManager.setWatchVideo(convId, payload?.url, freshUser);
+        if (!watch) {
+          return cb?.({ ok: false, error: 'Đường link YouTube không hợp lệ.' });
+        }
+        const sysMsg = await createSystemMessage(
+          convId,
+          userId,
+          `${freshUser.displayName} đã mở Xem YouTube chung`,
+          'system'
+        );
+        io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        io.to(`conv:${convId}`).emit('watch:state', { conversationId: convId, watch });
+        await emitConversationUpdate(convId, 'conversation:updated');
+        cb?.({ ok: true, watch });
+      } catch (err) {
+        console.error('watch:set-video error:', err);
+        cb?.({ ok: false, error: 'Không thể mở video.' });
       }
-      const freshUser = sanitizeUser(getUserById(userId));
-      const watch = activityManager.setWatchVideo(convId, payload?.url, freshUser);
-      if (!watch) {
-        return cb?.({ ok: false, error: 'Đường link YouTube không hợp lệ.' });
-      }
-      const sysMsg = createSystemMessage(
-        convId,
-        userId,
-        `${freshUser.displayName} đã mở Xem YouTube chung`,
-        'system'
-      );
-      io.to(`conv:${convId}`).emit('message:new', sysMsg);
-      io.to(`conv:${convId}`).emit('watch:state', { conversationId: convId, watch });
-      emitConversationUpdate(convId, 'conversation:updated');
-      cb?.({ ok: true, watch });
     });
 
-    socket.on('watch:sync', (payload) => {
+    socket.on('watch:sync', async (payload) => {
       const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) return;
-      const freshUser = sanitizeUser(getUserById(userId));
+      if (!convId || !(await isConversationMember(convId, userId))) return;
+      const freshUser = sanitizeUser(await getUserById(userId));
       const watch = activityManager.syncWatch(
         convId,
         { isPlaying: payload?.isPlaying, currentTime: payload?.currentTime },
@@ -1569,78 +1788,92 @@ function attachSocketIO(server) {
       }
     });
 
-    socket.on('watch:stop', (payload) => {
+    socket.on('watch:stop', async (payload) => {
       const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) return;
+      if (!convId || !(await isConversationMember(convId, userId))) return;
       activityManager.stopWatch(convId);
       io.to(`conv:${convId}`).emit('watch:state', { conversationId: convId, watch: null });
-      emitConversationUpdate(convId, 'conversation:updated');
+      await emitConversationUpdate(convId, 'conversation:updated');
     });
 
-    // Cờ Caro
-    socket.on('caro:start', (payload, cb) => {
-      const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) {
-        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
-      }
-      const freshUser = sanitizeUser(getUserById(userId));
-      const game = activityManager.startCaro(convId, freshUser);
-      const sysMsg = createSystemMessage(
-        convId,
-        userId,
-        `${freshUser.displayName} đã mở bàn Cờ Caro (chờ đối thủ)`,
-        'system'
-      );
-      io.to(`conv:${convId}`).emit('message:new', sysMsg);
-      io.to(`conv:${convId}`).emit('caro:state', { conversationId: convId, game });
-      emitConversationUpdate(convId, 'conversation:updated');
-      cb?.({ ok: true, game });
-    });
-
-    socket.on('caro:join', (payload, cb) => {
-      const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) {
-        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
-      }
-      const freshUser = sanitizeUser(getUserById(userId));
-      const res = activityManager.joinCaro(convId, freshUser);
-      if (!res.ok) return cb?.(res);
-      if (res.started) {
-        const sysMsg = createSystemMessage(
+    socket.on('caro:start', async (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !(await isConversationMember(convId, userId))) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const freshUser = sanitizeUser(await getUserById(userId));
+        const game = activityManager.startCaro(convId, freshUser);
+        const sysMsg = await createSystemMessage(
           convId,
           userId,
-          `${freshUser.displayName} đã tham gia ván Cờ Caro`,
+          `${freshUser.displayName} đã mở bàn Cờ Caro (chờ đối thủ)`,
           'system'
         );
         io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        io.to(`conv:${convId}`).emit('caro:state', { conversationId: convId, game });
+        await emitConversationUpdate(convId, 'conversation:updated');
+        cb?.({ ok: true, game });
+      } catch (err) {
+        console.error('caro:start error:', err);
+        cb?.({ ok: false, error: 'Không thể mở ván cờ.' });
       }
-      io.to(`conv:${convId}`).emit('caro:state', { conversationId: convId, game: res.game });
-      emitConversationUpdate(convId, 'conversation:updated');
-      cb?.(res);
     });
 
-    socket.on('caro:move', (payload, cb) => {
-      const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) {
-        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+    socket.on('caro:join', async (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !(await isConversationMember(convId, userId))) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const freshUser = sanitizeUser(await getUserById(userId));
+        const res = activityManager.joinCaro(convId, freshUser);
+        if (!res.ok) return cb?.(res);
+        if (res.started) {
+          const sysMsg = await createSystemMessage(
+            convId,
+            userId,
+            `${freshUser.displayName} đã tham gia ván Cờ Caro`,
+            'system'
+          );
+          io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        }
+        io.to(`conv:${convId}`).emit('caro:state', { conversationId: convId, game: res.game });
+        await emitConversationUpdate(convId, 'conversation:updated');
+        cb?.(res);
+      } catch (err) {
+        console.error('caro:join error:', err);
+        cb?.({ ok: false, error: 'Không thể tham gia ván cờ.' });
       }
-      const res = activityManager.makeMove(convId, userId, payload?.row, payload?.col);
-      if (!res.ok) return cb?.(res);
-      io.to(`conv:${convId}`).emit('caro:state', { conversationId: convId, game: res.game });
-      if (res.finished) {
-        const text = res.draw
-          ? 'Ván Cờ Caro kết thúc hòa!'
-          : `🏆 ${res.winnerUser.displayName} đã thắng ván Cờ Caro!`;
-        const sysMsg = createSystemMessage(convId, userId, text, 'system');
-        io.to(`conv:${convId}`).emit('message:new', sysMsg);
-        emitConversationUpdate(convId, 'conversation:updated');
-      }
-      cb?.(res);
     });
 
-    socket.on('caro:reset', (payload, cb) => {
+    socket.on('caro:move', async (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !(await isConversationMember(convId, userId))) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const res = activityManager.makeMove(convId, userId, payload?.row, payload?.col);
+        if (!res.ok) return cb?.(res);
+        io.to(`conv:${convId}`).emit('caro:state', { conversationId: convId, game: res.game });
+        if (res.finished) {
+          const text = res.draw
+            ? 'Ván Cờ Caro kết thúc hòa!'
+            : `🏆 ${res.winnerUser.displayName} đã thắng ván Cờ Caro!`;
+          const sysMsg = await createSystemMessage(convId, userId, text, 'system');
+          io.to(`conv:${convId}`).emit('message:new', sysMsg);
+          await emitConversationUpdate(convId, 'conversation:updated');
+        }
+        cb?.(res);
+      } catch (err) {
+        console.error('caro:move error:', err);
+        cb?.({ ok: false, error: 'Không thể đánh nước cờ.' });
+      }
+    });
+
+    socket.on('caro:reset', async (payload, cb) => {
       const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) {
+      if (!convId || !(await isConversationMember(convId, userId))) {
         return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
       }
       const game = activityManager.resetCaro(convId);
@@ -1650,59 +1883,58 @@ function attachSocketIO(server) {
       cb?.({ ok: Boolean(game), game });
     });
 
-    socket.on('caro:close', (payload) => {
+    socket.on('caro:close', async (payload) => {
       const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) return;
+      if (!convId || !(await isConversationMember(convId, userId))) return;
       activityManager.closeCaro(convId);
       io.to(`conv:${convId}`).emit('caro:state', { conversationId: convId, game: null });
-      emitConversationUpdate(convId, 'conversation:updated');
+      await emitConversationUpdate(convId, 'conversation:updated');
     });
 
-    // Whiteboard
-    socket.on('draw:open', (payload, cb) => {
+    socket.on('draw:open', async (payload, cb) => {
       const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) {
+      if (!convId || !(await isConversationMember(convId, userId))) {
         return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
       }
-      const freshUser = sanitizeUser(getUserById(userId));
+      const freshUser = sanitizeUser(await getUserById(userId));
       const board = activityManager.openBoard(convId, freshUser);
       io.to(`conv:${convId}`).emit('draw:state', { conversationId: convId, active: true });
-      emitConversationUpdate(convId, 'conversation:updated');
+      await emitConversationUpdate(convId, 'conversation:updated');
       cb?.({ ok: true, board });
     });
 
-    socket.on('draw:stroke', (payload) => {
+    socket.on('draw:stroke', async (payload) => {
       const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) return;
-      const freshUser = sanitizeUser(getUserById(userId));
+      if (!convId || !(await isConversationMember(convId, userId))) return;
+      const freshUser = sanitizeUser(await getUserById(userId));
       const safeStrokes = activityManager.addStrokes(convId, payload?.strokes, freshUser);
       if (safeStrokes.length > 0) {
         socket.to(`conv:${convId}`).emit('draw:strokes', { conversationId: convId, strokes: safeStrokes });
       }
     });
 
-    socket.on('draw:clear', (payload) => {
+    socket.on('draw:clear', async (payload) => {
       const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) return;
-      const freshUser = sanitizeUser(getUserById(userId));
+      if (!convId || !(await isConversationMember(convId, userId))) return;
+      const freshUser = sanitizeUser(await getUserById(userId));
       activityManager.clearBoard(convId, freshUser);
       io.to(`conv:${convId}`).emit('draw:cleared', { conversationId: convId });
     });
 
-    socket.on('draw:close', (payload) => {
+    socket.on('draw:close', async (payload) => {
       const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) return;
+      if (!convId || !(await isConversationMember(convId, userId))) return;
       activityManager.closeBoard(convId);
       io.to(`conv:${convId}`).emit('draw:state', { conversationId: convId, active: false });
-      emitConversationUpdate(convId, 'conversation:updated');
+      await emitConversationUpdate(convId, 'conversation:updated');
     });
 
-    // ----- Security: Screenshot / Save / Print Alert -----
+    // ----- Floating Sticker Toss -----
     let lastFloatMs = 0;
-    socket.on('sticker:float', (payload, cb) => {
+    socket.on('sticker:float', async (payload, cb) => {
       try {
         const convId = Number(payload?.conversationId);
-        if (!convId || !isConversationMember(convId, userId)) {
+        if (!convId || !(await isConversationMember(convId, userId))) {
           return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
         }
         const now = Date.now();
@@ -1711,9 +1943,10 @@ function attachSocketIO(server) {
         }
         lastFloatMs = now;
 
-        const stickerId = typeof payload?.stickerId === 'string' && /^[a-zA-Z0-9_:-]{1,40}$/.test(payload.stickerId)
-          ? payload.stickerId
-          : '';
+        const stickerId =
+          typeof payload?.stickerId === 'string' && /^[a-zA-Z0-9_:-]{1,40}$/.test(payload.stickerId)
+            ? payload.stickerId
+            : '';
         const imageUrl = isSafeImageUploadUrl(payload?.imageUrl) ? payload.imageUrl : '';
         const label = String(payload?.label || '').trim().slice(0, 30);
 
@@ -1721,16 +1954,7 @@ function attachSocketIO(server) {
           return cb?.({ ok: false, error: 'Sticker không hợp lệ.' });
         }
 
-        const memberMeta = db
-          .prepare(
-            `SELECT cm.nickname, u.display_name
-             FROM conversation_members cm
-             JOIN users u ON u.id = cm.user_id
-             WHERE cm.conversation_id = ? AND cm.user_id = ?`
-          )
-          .get(convId, userId);
-        const senderName = memberMeta?.nickname || memberMeta?.display_name || socket.user.displayName;
-
+        const senderName = await getMemberEffectiveName(convId, userId, socket.user.displayName);
         io.to(`conv:${convId}`).emit('sticker:float', {
           conversationId: convId,
           stickerId,
@@ -1746,10 +1970,11 @@ function attachSocketIO(server) {
       }
     });
 
-    socket.on('security:capture-alert', (payload, cb) => {
+    // ----- Security: Screenshot / Save / Print Alert -----
+    socket.on('security:capture-alert', async (payload, cb) => {
       try {
         const convId = Number(payload?.conversationId);
-        if (!convId || !isConversationMember(convId, userId)) {
+        if (!convId || !(await isConversationMember(convId, userId))) {
           return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
         }
 
@@ -1761,16 +1986,7 @@ function attachSocketIO(server) {
         }
         captureAlertCooldowns.set(key, now);
 
-        const memberMeta = db
-          .prepare(
-            `SELECT cm.nickname, u.display_name
-             FROM conversation_members cm
-             JOIN users u ON u.id = cm.user_id
-             WHERE cm.conversation_id = ? AND cm.user_id = ?`
-          )
-          .get(convId, userId);
-        const name = memberMeta?.nickname || memberMeta?.display_name || socket.user.displayName;
-
+        const name = await getMemberEffectiveName(convId, userId, socket.user.displayName);
         const action = ['screenshot', 'snip', 'print', 'save'].includes(payload?.action)
           ? payload.action
           : 'screenshot';
@@ -1782,9 +1998,9 @@ function attachSocketIO(server) {
         };
         const text = textMap[action];
 
-        const sysMsg = createSystemMessage(convId, userId, text, 'system');
+        const sysMsg = await createSystemMessage(convId, userId, text, 'system');
         io.to(`conv:${convId}`).emit('message:new', sysMsg);
-        emitConversationUpdate(convId, 'conversation:updated');
+        await emitConversationUpdate(convId, 'conversation:updated');
         io.to(`conv:${convId}`).emit('security:alert', {
           conversationId: convId,
           userId,
@@ -1800,9 +2016,9 @@ function attachSocketIO(server) {
       }
     });
 
-    socket.on('typing:start', (payload) => {
+    socket.on('typing:start', async (payload) => {
       const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) return;
+      if (!convId || !(await isConversationMember(convId, userId))) return;
       socket.to(`conv:${convId}`).emit('typing:update', {
         conversationId: convId,
         userId,
@@ -1811,9 +2027,9 @@ function attachSocketIO(server) {
       });
     });
 
-    socket.on('typing:stop', (payload) => {
+    socket.on('typing:stop', async (payload) => {
       const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) return;
+      if (!convId || !(await isConversationMember(convId, userId))) return;
       socket.to(`conv:${convId}`).emit('typing:update', {
         conversationId: convId,
         userId,
@@ -1823,17 +2039,17 @@ function attachSocketIO(server) {
     });
 
     // ----- WebRTC Call Signaling -----
-    socket.on('call:start', (payload, cb) => {
+    socket.on('call:start', async (payload, cb) => {
       try {
         const convId = Number(payload?.conversationId);
         const callType = payload?.callType === 'video' ? 'video' : 'audio';
-        if (!convId || !isConversationMember(convId, userId)) {
+        if (!convId || !(await isConversationMember(convId, userId))) {
           return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
         }
-        const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(convId);
+        const conv = await queryGet('SELECT * FROM conversations WHERE id = ?', [convId]);
         if (!conv) return cb?.({ ok: false, error: 'Không tìm thấy cuộc trò chuyện.' });
 
-        const freshUser = sanitizeUser(getUserById(userId));
+        const freshUser = sanitizeUser(await getUserById(userId));
         const result = callManager.startOrJoinCall({
           conversationId: convId,
           convType: conv.type,
@@ -1841,7 +2057,8 @@ function attachSocketIO(server) {
           socketId: socket.id,
           user: freshUser,
           audioEnabled: payload?.audioEnabled !== false,
-          videoEnabled: typeof payload?.videoEnabled === 'boolean' ? payload.videoEnabled : callType === 'video',
+          videoEnabled:
+            typeof payload?.videoEnabled === 'boolean' ? payload.videoEnabled : callType === 'video',
         });
 
         for (const oldSid of result.replacedSocketIds) {
@@ -1854,17 +2071,17 @@ function attachSocketIO(server) {
 
         if (result.isNew) {
           const label = callType === 'video' ? 'cuộc gọi video' : 'cuộc gọi thoại';
-          const callMsg = createSystemMessage(
+          const callMsg = await createSystemMessage(
             convId,
             userId,
             `${freshUser.displayName} đã bắt đầu ${label}`,
             'call'
           );
           io.to(`conv:${convId}`).emit('message:new', callMsg);
-          emitConversationUpdate(convId, 'conversation:updated');
+          await emitConversationUpdate(convId, 'conversation:updated');
 
           const convName = conv.type === 'dm' ? freshUser.displayName : conv.name;
-          const memberIds = getConversationMemberIds(convId);
+          const memberIds = await getConversationMemberIds(convId);
           for (const mid of memberIds) {
             if (mid === userId) continue;
             io.to(`user:${mid}`).emit('call:incoming', {
@@ -1900,10 +2117,10 @@ function attachSocketIO(server) {
       }
     });
 
-    socket.on('call:join', (payload, cb) => {
+    socket.on('call:join', async (payload, cb) => {
       try {
         const convId = Number(payload?.conversationId);
-        if (!convId || !isConversationMember(convId, userId)) {
+        if (!convId || !(await isConversationMember(convId, userId))) {
           return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
         }
         const activeCall = callManager.getCall(convId);
@@ -1911,7 +2128,7 @@ function attachSocketIO(server) {
           return cb?.({ ok: false, error: 'Cuộc gọi đã kết thúc.' });
         }
 
-        const freshUser = sanitizeUser(getUserById(userId));
+        const freshUser = sanitizeUser(await getUserById(userId));
         const result = callManager.startOrJoinCall({
           conversationId: convId,
           convType: activeCall.convType,
@@ -1919,7 +2136,10 @@ function attachSocketIO(server) {
           socketId: socket.id,
           user: freshUser,
           audioEnabled: payload?.audioEnabled !== false,
-          videoEnabled: typeof payload?.videoEnabled === 'boolean' ? payload.videoEnabled : activeCall.callType === 'video',
+          videoEnabled:
+            typeof payload?.videoEnabled === 'boolean'
+              ? payload.videoEnabled
+              : activeCall.callType === 'video',
         });
 
         for (const oldSid of result.replacedSocketIds) {
@@ -1949,13 +2169,12 @@ function attachSocketIO(server) {
       }
     });
 
-    socket.on('call:decline', (payload) => {
+    socket.on('call:decline', async (payload) => {
       const convId = Number(payload?.conversationId);
-      if (!convId || !isConversationMember(convId, userId)) return;
+      if (!convId || !(await isConversationMember(convId, userId))) return;
       const room = callManager.getCall(convId);
       if (!room) return;
 
-      // For 1-1 DM calls where only the caller is waiting, declining ends the call
       if (room.convType === 'dm' && room.participants.size === 1) {
         const callerSocketId = Array.from(room.participants.keys())[0];
         callManager.leaveCall(convId, callerSocketId);
@@ -2101,6 +2320,8 @@ function emitCallLeaveResult(result) {
 
 // ---------- Start Server ----------
 async function startServer() {
+  await initDb();
+
   let server;
   if (USE_HTTPS) {
     const creds = await getOrCreateTlsCredentials();
@@ -2121,26 +2342,32 @@ async function startServer() {
     }
   });
 
-  server.listen(PORT, '0.0.0.0', () => {
-    const proto = USE_HTTPS ? 'https' : 'http';
-    const actualPort = server.address()?.port || PORT;
-    const lanIps = getLocalIPv4Addresses();
-    console.log('');
-    console.log('===============================================');
-    console.log('   TỤ HỌP - Nhắn tin & Gọi thoại/video nội bộ');
-    console.log('===============================================');
-    console.log(`   Máy này:     ${proto}://localhost:${actualPort}`);
-    for (const ip of lanIps) {
-      console.log(`   Mạng LAN:    ${proto}://${ip}:${actualPort}`);
-    }
-    if (!USE_HTTPS) {
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(PORT, '0.0.0.0', () => {
+      server.off('error', reject);
+      const proto = USE_HTTPS ? 'https' : 'http';
+      const actualPort = server.address()?.port || PORT;
+      const lanIps = getLocalIPv4Addresses();
       console.log('');
-      console.log('   Lưu ý gọi điện qua Wi-Fi/LAN:');
-      console.log('   Trình duyệt yêu cầu HTTPS để bật Mic/Camera trên IP LAN.');
-      console.log('   Chạy "npm.cmd run start:https" nếu bạn bè gọi từ máy khác.');
-    }
-    console.log('===============================================');
-    console.log('');
+      console.log('===============================================');
+      console.log('   TỤ HỌP - Nhắn tin & Gọi thoại/video nội bộ');
+      console.log('===============================================');
+      console.log(`   Máy này:     ${proto}://localhost:${actualPort}`);
+      console.log(`   Database:    ${isPostgres ? 'PostgreSQL (bền vững)' : 'SQLite cục bộ'}`);
+      for (const ip of lanIps) {
+        console.log(`   Mạng LAN:    ${proto}://${ip}:${actualPort}`);
+      }
+      if (!USE_HTTPS) {
+        console.log('');
+        console.log('   Lưu ý gọi điện qua Wi-Fi/LAN:');
+        console.log('   Trình duyệt yêu cầu HTTPS để bật Mic/Camera trên IP LAN.');
+        console.log('   Chạy "npm.cmd run start:https" nếu bạn bè gọi từ máy khác.');
+      }
+      console.log('===============================================');
+      console.log('');
+      resolve();
+    });
   });
 
   return server;

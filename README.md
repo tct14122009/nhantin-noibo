@@ -57,6 +57,19 @@ Server sẽ tự tạo chứng chỉ tự ký (self-signed) trong `data/certs/` 
 
 *(Trên cùng máy chạy server `http://localhost:3000`, gọi thoại/video hoạt động ngay không cần HTTPS.)*
 
+## Lưu dữ liệu vĩnh viễn trên Render bằng PostgreSQL miễn phí (Neon / Supabase)
+
+Ứng dụng tự động hỗ trợ **2 chế độ database**:
+- **Không đặt `DATABASE_URL`**: dùng **SQLite (`node:sqlite`)** cục bộ cho máy tính cá nhân.
+- **Có đặt `DATABASE_URL`**: dùng **PostgreSQL** bền vững — **không bao giờ mất tài khoản, nhóm, tin nhắn, ảnh, avatar, sticker tự tạo hay file ghi âm** kể cả khi Render ngủ hoặc khởi động lại!
+
+Cách bật trên **Render** (dùng [Neon.tech](https://neon.tech) miễn phí trọn đời, không cần thẻ):
+1. Đăng ký [neon.tech](https://neon.tech) → tạo **New Project** (chọn Region **Singapore** cho nhanh) → copy chuỗi **Connection string** (`postgresql://...`).
+2. Vào **Render** → dịch vụ `nhantin-noibo` → tab **Environment** → thêm biến:
+   - **Key**: `DATABASE_URL`
+   - **Value**: dán chuỗi `postgresql://...` vừa copy.
+3. Lưu lại (Render tự deploy lại). Mở `https://<ten-web>.onrender.com/api/health`, thấy `"db": "postgres"` là thành công!
+
 ## Chạy kiểm thử tự động
 
 ```powershell

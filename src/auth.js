@@ -58,7 +58,7 @@ function pickAvatarColor(seed) {
   return AVATAR_COLORS[hash % AVATAR_COLORS.length];
 }
 
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
   const header = req.headers.authorization || '';
   const match = header.match(/^Bearer\s+(.+)$/i);
   if (!match) {
@@ -66,11 +66,11 @@ function requireAuth(req, res, next) {
   }
   try {
     const payload = verifyToken(match[1]);
-    const userRow = getUserById(payload.sub);
+    const userRow = await getUserById(payload.sub);
     if (!userRow) {
       return res.status(401).json({ error: 'Tài khoản không tồn tại.' });
     }
-    if (userRow.is_active !== 1) {
+    if (Number(userRow.is_active) !== 1) {
       return res.status(403).json({ error: 'Tài khoản đã bị khóa bởi quản trị viên.' });
     }
     req.user = sanitizeUser(userRow);

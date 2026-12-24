@@ -17,7 +17,7 @@ process.env.PORT = '0';
 process.env.ALLOW_FAST_TTL = '1';
 
 const { startServer } = require('../src/server');
-const { db } = require('../src/db');
+const { closeDb, toPgSql } = require('../src/db');
 
 function waitForEvent(socket, eventName, timeoutMs = 4000, predicate = null) {
   return new Promise((resolve, reject) => {
@@ -127,6 +127,7 @@ async function run() {
     const h = await apiJson(baseUrl, '/api/health');
     assert.equal(h.status, 200);
     assert.equal(h.data.ok, true);
+    assert.equal(h.data.db, 'sqlite');
 
     // 2. Register 3 users (first becomes admin)
     const r1 = await apiJson(baseUrl, '/api/auth/register', {
@@ -428,6 +429,13 @@ async function run() {
     const audioDl = await fetch(`${baseUrl}${audioData.url}`);
     assert.equal(audioDl.status, 200);
     assert.equal(audioDl.headers.get('content-disposition'), null);
+
+    // HTTP Range partial content (for <audio> seeking from stored_files)
+    const rangeDl = await fetch(`${baseUrl}${audioData.url}`, {
+      headers: { Range: 'bytes=0-3' },
+    });
+    assert.equal(rangeDl.status, 206);
+    assert.equal(await rangeDl.text(), 'fake');
 
     // Send audio & sticker messages
     const audioMsgAck = await new Promise((resolve) =>
@@ -812,19 +820,38 @@ async function run() {
 
     await new Promise((resolve, reject) => {
       const migChild = spawn(process.execPath, ['-e', `
-        const { db } = require('./src/db');
-        const old = db.prepare("SELECT content FROM messages WHERE id = 1").get();
-        if (!old || old.content !== 'Legacy hello') process.exit(2);
-        db.prepare("INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (1, 1, 'cafe', 'sticker')").run();
-        db.prepare("INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (1, 1, '', 'audio')").run();
-        db.prepare("UPDATE users SET avatar_url = '/uploads/a.png' WHERE id = 1").run();
-        db.prepare("UPDATE conversation_members SET nickname = 'Boss' WHERE conversation_id = 1 AND user_id = 1").run();
-        db.prepare("UPDATE conversations SET theme_id = 'ocean', wallpaper_url = 'pattern:dots' WHERE id = 1").run();
-        db.prepare("INSERT INTO messages (conversation_id, sender_id, content, msg_type, ttl_seconds, is_expired) VALUES (1, 1, '', 'text', 10, 1)").run();
-        db.close();
+        (async () => {
+          const { initDb, closeDb, queryGet, queryRun } = require('./src/db');
+          await initDb();
+          const old = await queryGet("SELECT content FROM messages WHERE id = 1");
+          if (!old || old.content !== 'Legacy hello') process.exit(2);
+          await queryRun("INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (1, 1, 'cafe', 'sticker')");
+          await queryRun("INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (1, 1, '', 'audio')");
+          await queryRun("UPDATE users SET avatar_url = '/uploads/a.png' WHERE id = 1");
+          await queryRun("UPDATE conversation_members SET nickname = 'Boss' WHERE conversation_id = 1 AND user_id = 1");
+          await queryRun("UPDATE conversations SET theme_id = 'ocean', wallpaper_url = 'pattern:dots' WHERE id = 1");
+          await queryRun("INSERT INTO messages (conversation_id, sender_id, content, msg_type, ttl_seconds, is_expired) VALUES (1, 1, '', 'text', 10, 1)");
+          await closeDb();
+        })().catch((e) => { console.error(e); process.exit(1); });
       `], { cwd: path.join(__dirname, '..'), env: { ...process.env, DB_PATH: legacyDbPath } });
       migChild.once('exit', (code) => (code === 0 ? resolve() : reject(new Error(`Legacy migration failed with code ${code}`))));
     });
+
+    // 11b. PostgreSQL dialect safety audit
+    assert.equal(
+      toPgSql("SELECT * FROM users WHERE a = ? AND b = 'what?' AND c = ?"),
+      "SELECT * FROM users WHERE a = $1 AND b = 'what?' AND c = $2"
+    );
+    const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'server.js'), 'utf8');
+    const dbSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'db.js'), 'utf8');
+    const runtimeDbPart = dbSrc.slice(dbSrc.indexOf('// ---------- File Storage ----------'));
+    for (const [label, src] of [['src/server.js', serverSrc], ['src/db.js (runtime)', runtimeDbPart]]) {
+      assert.ok(!/INSERT OR IGNORE/i.test(src), `${label} must not use INSERT OR IGNORE`);
+      assert.ok(!/COLLATE NOCASE/i.test(src), `${label} must not use COLLATE NOCASE`);
+      assert.ok(!/ORDER BY rowid/i.test(src), `${label} must not use ORDER BY rowid`);
+      assert.ok(!/MAX\(last_read_message_id,/i.test(src), `${label} must not use scalar MAX(a, b)`);
+      assert.ok(!/datetime\('now'\)/i.test(src), `${label} must not use datetime('now') at runtime`);
+    }
 
     // 12. HTTPS boot test
     await testHttpsBoot();
@@ -833,7 +860,7 @@ async function run() {
   } finally {
     for (const s of sockets) s.disconnect();
     await new Promise((r) => server.close(r));
-    try { db.close(); } catch { /* ignore */ }
+    try { await closeDb(); } catch { /* ignore */ }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
