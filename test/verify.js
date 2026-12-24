@@ -1621,6 +1621,67 @@ async function run() {
     const adminUsersList = await apiJson(baseUrl, '/api/admin/users', { token: t1 });
     assert.ok(!adminUsersList.data.users.some((u) => u.id === tempUserId));
 
+    // 10q-7. Admin Rename User (displayName & username)
+    const badRenamePerm = await apiJson(baseUrl, `/api/admin/users/${r3.data.user.id}`, {
+      method: 'PATCH',
+      token: t2,
+      body: { displayName: 'Hack Name' },
+    });
+    assert.equal(badRenamePerm.status, 403);
+
+    const badRenameEmpty = await apiJson(baseUrl, `/api/admin/users/${r3.data.user.id}`, {
+      method: 'PATCH',
+      token: t1,
+      body: { displayName: '   ' },
+    });
+    assert.equal(badRenameEmpty.status, 400);
+
+    const badRenameUser = await apiJson(baseUrl, `/api/admin/users/${r3.data.user.id}`, {
+      method: 'PATCH',
+      token: t1,
+      body: { username: 'a!' },
+    });
+    assert.equal(badRenameUser.status, 400);
+
+    const dupRenameUser = await apiJson(baseUrl, `/api/admin/users/${r3.data.user.id}`, {
+      method: 'PATCH',
+      token: t1,
+      body: { username: 'alice' },
+    });
+    assert.equal(dupRenameUser.status, 409);
+
+    const renameEvP = waitForEvent(
+      s2,
+      'user:updated',
+      4000,
+      (u) => u.id === r3.data.user.id && u.displayName === 'Charlie Mới' && u.username === 'charlie_new'
+    );
+    const okRename = await apiJson(baseUrl, `/api/admin/users/${r3.data.user.id}`, {
+      method: 'PATCH',
+      token: t1,
+      body: { displayName: 'Charlie Mới', username: 'charlie_new' },
+    });
+    assert.equal(okRename.status, 200);
+    assert.equal(okRename.data.user.displayName, 'Charlie Mới');
+    assert.equal(okRename.data.user.username, 'charlie_new');
+    await renameEvP;
+
+    const charlieMe = await apiJson(baseUrl, '/api/auth/me', { token: t3 });
+    assert.equal(charlieMe.status, 200);
+    assert.equal(charlieMe.data.user.displayName, 'Charlie Mới');
+    assert.equal(charlieMe.data.user.username, 'charlie_new');
+
+    const loginNew = await apiJson(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { username: 'charlie_new', password: 'password123' },
+    });
+    assert.equal(loginNew.status, 200);
+    const loginOld = await apiJson(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { username: 'charlie', password: 'password123' },
+    });
+    assert.equal(loginOld.status, 401);
+
     // 11. Legacy DB auto-migration test (in a subprocess against an old schema DB)
     const legacyDbPath = path.join(tmpDir, 'legacy.db');
     const { DatabaseSync } = require('node:sqlite');

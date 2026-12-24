@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/css/style.css?v=21" />
+  <link rel="stylesheet" href="/css/style.css?v=22" />
 </head>
 <body>
   <!-- ========== AUTH VIEW ========== -->
@@ -541,10 +541,34 @@
         <button type="button" class="icon-btn modal-close" aria-label="Đóng">×</button>
       </div>
       <div class="modal-body">
-        <p class="modal-desc">Phân quyền Admin/Thành viên, khóa hoặc mở khóa tài khoản và đặt lại mật khẩu cho bạn bè.</p>
+        <p class="modal-desc">Phân quyền Admin/Thành viên, đổi tên tài khoản, khóa hoặc mở khóa, đặt lại mật khẩu và xóa tài khoản thành viên.</p>
         <div id="admin-error" class="form-error hidden"></div>
         <div id="admin-user-list" class="admin-table-wrap"></div>
       </div>
+    </div>
+
+    <!-- Admin Rename User Modal -->
+    <div id="modal-admin-rename" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-admin-rename-title">
+      <div class="modal-header">
+        <h3 id="modal-admin-rename-title">Đổi tên tài khoản</h3>
+        <button type="button" class="icon-btn modal-close" aria-label="Đóng">×</button>
+      </div>
+      <form id="admin-rename-form" class="modal-body">
+        <p id="admin-rename-sub" class="modal-desc"></p>
+        <label class="field">
+          <span>Tên hiển thị</span>
+          <input type="text" id="admin-rename-displayname" maxlength="40" required />
+        </label>
+        <label class="field">
+          <span>Tên đăng nhập (username)</span>
+          <input type="text" id="admin-rename-username" maxlength="24" placeholder="3–24 ký tự, chỉ gồm chữ, số, dấu . _ -" required />
+        </label>
+        <div id="admin-rename-error" class="form-error hidden"></div>
+        <div class="modal-footer">
+          <button type="button" id="admin-rename-cancel-btn" class="btn btn-outline">Quay lại</button>
+          <button type="submit" id="admin-rename-save-btn" class="btn btn-primary">Lưu tên mới</button>
+        </div>
+      </form>
     </div>
 
     <!-- Profile Settings Modal -->
@@ -1207,9 +1231,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/js/stickers.js?v=21"></script>
-  <script src="/js/call.js?v=21"></script>
-  <script src="/js/activities.js?v=21"></script>
-  <script src="/js/app.js?v=21"></script>
+  <script src="/js/stickers.js?v=22"></script>
+  <script src="/js/call.js?v=22"></script>
+  <script src="/js/activities.js?v=22"></script>
+  <script src="/js/app.js?v=22"></script>
 </body>
 </html>

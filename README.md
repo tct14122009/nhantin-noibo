@@ -6,7 +6,7 @@
 
 - **Đăng ký / Đăng nhập & Phân quyền Admin**
   - Tài khoản đăng ký đầu tiên tự động trở thành **Admin**.
-  - Admin có thể cấp/hạ quyền Admin, khóa/mở khóa tài khoản, đặt lại mật khẩu, xóa tài khoản thành viên và xóa nhóm chat.
+  - Admin có thể cấp/hạ quyền Admin, **đổi tên hiển thị & tên đăng nhập**, khóa/mở khóa tài khoản, đặt lại mật khẩu, xóa tài khoản thành viên và xóa nhóm chat.
 - **Nhắn tin 1-1 & Nhóm chat**
   - Tự động tham gia **Phòng Chung** ngay khi đăng ký.
   - Tạo nhóm mới, đổi tên nhóm, thêm/mời thành viên ra khỏi nhóm, rời nhóm, **xóa nhóm (Trưởng nhóm & Admin đều xóa được, trừ Phòng Chung mặc định)**, **đặt biệt danh** riêng trong từng cuộc trò chuyện.

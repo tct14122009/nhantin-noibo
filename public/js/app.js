@@ -135,6 +135,7 @@
     pendingDeleteGroupId: null,
     pendingClearConvId: null,
     pendingRemoveFriend: null,
+    pendingRenameUserId: null,
     drawerMediaTab: 'images',
     drawerMediaData: null,
     drawerMediaReqSeq: 0,
@@ -720,10 +721,24 @@
       }
       const idx = state.users.findIndex((x) => x.id === u.id);
       if (idx >= 0) state.users[idx] = { ...state.users[idx], ...u };
+      const hIdx = state.hiddenUsers.findIndex((x) => x.id === u.id);
+      if (hIdx >= 0) state.hiddenUsers[hIdx] = { ...state.hiddenUsers[hIdx], ...u };
       if (u.id === state.user?.id) {
         state.user = { ...state.user, ...u };
         renderMeHeader();
       }
+      let msgChanged = false;
+      for (const m of state.messages) {
+        if (m.sender && m.sender.id === u.id) {
+          if (u.username !== undefined) m.sender.username = u.username;
+          if (u.displayName !== undefined) {
+            m.sender.originalName = u.displayName;
+            if (!m.sender.nickname) m.sender.displayName = u.displayName;
+          }
+          msgChanged = true;
+        }
+      }
+      if (msgChanged) renderMessages();
       renderConversations();
       renderChatHeader();
       if (!$('info-drawer').classList.contains('hidden')) renderInfoDrawer();
@@ -3613,6 +3628,13 @@
           }
         });
 
+        const renameBtn = document.createElement('button');
+        renameBtn.type = 'button';
+        renameBtn.className = 'btn btn-soft btn-sm';
+        renameBtn.textContent = 'Đổi tên';
+        renameBtn.addEventListener('click', () => openAdminRenameModal(u));
+
+        acts.appendChild(renameBtn);
         acts.appendChild(roleBtn);
         acts.appendChild(lockBtn);
         acts.appendChild(resetBtn);
@@ -3642,6 +3664,17 @@
     } catch (err) {
       showAdminError(err.message);
     }
+  }
+
+  function openAdminRenameModal(u) {
+    state.pendingRenameUserId = u.id;
+    $('admin-rename-sub').textContent = `Đang chỉnh sửa tài khoản ${u.displayName} (@${u.username})`;
+    $('admin-rename-displayname').value = u.displayName || '';
+    $('admin-rename-username').value = u.username || '';
+    $('admin-rename-error').classList.add('hidden');
+    $('admin-rename-save-btn').disabled = false;
+    openModal('modal-admin-rename');
+    $('admin-rename-displayname').focus();
   }
 
   function showAdminError(msg) {
@@ -4645,6 +4678,38 @@
       const name = $('role-name-input').value.trim();
       if (!name) return;
       createGroupRole(conv.id, name, state.draftRoleColor, state.draftRoleIcon);
+    });
+
+    // Admin Rename User modal
+    $('admin-rename-cancel-btn').addEventListener('click', () => {
+      state.pendingRenameUserId = null;
+      openAdminModal();
+    });
+    $('admin-rename-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const targetId = state.pendingRenameUserId;
+      if (!targetId) return;
+      const errEl = $('admin-rename-error');
+      const saveBtn = $('admin-rename-save-btn');
+      errEl.classList.add('hidden');
+      const displayName = $('admin-rename-displayname').value.trim();
+      const username = $('admin-rename-username').value.trim();
+      saveBtn.disabled = true;
+      try {
+        const data = await api(`/api/admin/users/${targetId}`, {
+          method: 'PATCH',
+          body: { displayName, username },
+        });
+        state.pendingRenameUserId = null;
+        showToast(`Đã đổi tên tài khoản thành "${data.user.displayName}" (@${data.user.username}).`);
+        await loadUsers();
+        await openAdminModal();
+      } catch (err) {
+        errEl.textContent = err.message || 'Không thể đổi tên tài khoản.';
+        errEl.classList.remove('hidden');
+      } finally {
+        saveBtn.disabled = false;
+      }
     });
 
     // Confirm Delete Group

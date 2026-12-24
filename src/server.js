@@ -699,15 +699,45 @@ app.patch('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) =>
       }
     }
 
+    let nextDisplayName = targetRow.display_name;
+    let nextUsername = targetRow.username;
+    if (typeof req.body?.displayName === 'string') {
+      nextDisplayName = req.body.displayName.trim();
+      if (nextDisplayName.length < 1 || nextDisplayName.length > 40) {
+        return res.status(400).json({ error: 'Tên hiển thị phải từ 1–40 ký tự.' });
+      }
+    }
+    if (typeof req.body?.username === 'string') {
+      nextUsername = req.body.username.trim();
+      if (!/^[a-zA-Z0-9_.-]{3,24}$/.test(nextUsername)) {
+        return res.status(400).json({
+          error: 'Tên đăng nhập phải từ 3–24 ký tự, chỉ gồm chữ, số, dấu . _ -',
+        });
+      }
+      if (nextUsername.toLowerCase() !== targetRow.username.toLowerCase()) {
+        const dup = await queryGet(
+          'SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?',
+          [nextUsername, targetId]
+        );
+        if (dup) {
+          return res.status(409).json({ error: 'Tên đăng nhập này đã được sử dụng.' });
+        }
+      }
+    }
+
     if (newPassword && newPassword.length < 6) {
       return res.status(400).json({ error: 'Mật khẩu mới phải có ít nhất 6 ký tự.' });
     }
 
-    await queryRun('UPDATE users SET role = ?, is_active = ? WHERE id = ?', [
-      nextRole,
-      nextActive,
-      targetId,
-    ]);
+    const identityChanged =
+      nextDisplayName !== targetRow.display_name ||
+      nextUsername !== targetRow.username ||
+      nextRole !== targetRow.role;
+
+    await queryRun(
+      'UPDATE users SET role = ?, is_active = ?, display_name = ?, username = ? WHERE id = ?',
+      [nextRole, nextActive, nextDisplayName, nextUsername, targetId]
+    );
 
     if (newPassword) {
       const hash = bcrypt.hashSync(newPassword, 10);
@@ -731,6 +761,15 @@ app.patch('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) =>
 
     if (io) {
       io.emit('user:updated', { ...updated, online: isUserOnline(targetId) });
+      if (identityChanged) {
+        const convRows = await queryAll(
+          'SELECT conversation_id FROM conversation_members WHERE user_id = ?',
+          [targetId]
+        );
+        for (const r of convRows) {
+          await emitConversationUpdate(r.conversation_id, 'conversation:updated');
+        }
+      }
     }
 
     res.json({ user: { ...updated, online: isUserOnline(targetId) } });
