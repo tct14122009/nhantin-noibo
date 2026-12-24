@@ -454,18 +454,53 @@
   }
 
   async function api(url, options = {}) {
-    const headers = { ...(options.headers || {}) };
+    const { timeoutMs, ...rest } = options;
+    const headers = { ...(rest.headers || {}) };
     if (state.token) headers.Authorization = `Bearer ${state.token}`;
-    if (options.body && !(options.body instanceof FormData)) {
+    const isFormData = rest.body instanceof FormData;
+    if (rest.body && !isFormData) {
       headers['Content-Type'] = 'application/json';
-      options.body = JSON.stringify(options.body);
+      rest.body = JSON.stringify(rest.body);
     }
-    const res = await fetch(url, { ...options, headers, cache: 'no-store' });
-    let data = {};
+
+    const effectiveTimeout =
+      timeoutMs !== undefined ? timeoutMs : !rest.signal && !isFormData ? 20000 : 0;
+    const controller = effectiveTimeout > 0 && typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), effectiveTimeout) : null;
+
+    let res;
     try {
-      data = await res.json();
-    } catch {
-      data = {};
+      res = await fetch(url, {
+        ...rest,
+        headers,
+        cache: 'no-store',
+        signal: rest.signal || (controller ? controller.signal : undefined),
+      });
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('Kết nối tới máy chủ quá lâu. Vui lòng thử lại.');
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    const contentType = String(res.headers.get('content-type') || '');
+    let data = {};
+    if (contentType.includes('application/json')) {
+      try {
+        data = await res.json();
+      } catch {
+        data = {};
+      }
+    } else if (res.ok) {
+      throw new Error('Máy chủ đang khởi động lại, vui lòng thử lại sau vài giây.');
+    } else {
+      try {
+        data = await res.json();
+      } catch {
+        data = {};
+      }
     }
     if (!res.ok) {
       throw new Error(data.error || `Lỗi máy chủ (${res.status})`);
@@ -3536,11 +3571,25 @@
   }
 
   async function refreshAdminUsers() {
+    const wrap = $('admin-user-list');
+    const refreshBtn = $('admin-refresh-btn');
+    const errEl = $('admin-error');
+    if (!wrap) return;
+    if (errEl) errEl.classList.add('hidden');
+    if (refreshBtn) refreshBtn.disabled = true;
+    const hadRows = Boolean(wrap.querySelector('.admin-row'));
+    if (!hadRows) {
+      wrap.innerHTML = '<div class="admin-empty-state">Đang tải danh sách thành viên...</div>';
+    }
     try {
-      const data = await api('/api/admin/users');
-      const wrap = $('admin-user-list');
+      const data = await api('/api/admin/users', { timeoutMs: 15000 });
+      const users = Array.isArray(data?.users) ? data.users : [];
       wrap.innerHTML = '';
-      for (const u of data.users) {
+      if (users.length === 0) {
+        wrap.innerHTML = '<div class="admin-empty-state">Chưa có thành viên nào.</div>';
+        return;
+      }
+      for (const u of users) {
         const row = document.createElement('div');
         row.className = 'admin-row';
 
@@ -3662,7 +3711,24 @@
         wrap.appendChild(row);
       }
     } catch (err) {
-      showAdminError(err.message);
+      showAdminError(err.message || 'Không thể tải danh sách người dùng.');
+      if (!hadRows) {
+        wrap.innerHTML = '';
+        const box = document.createElement('div');
+        box.className = 'admin-empty-state';
+        const txt = document.createElement('div');
+        txt.textContent = 'Không thể tải danh sách thành viên.';
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'btn btn-soft btn-sm';
+        retryBtn.textContent = '↻ Thử lại';
+        retryBtn.addEventListener('click', () => refreshAdminUsers());
+        box.appendChild(txt);
+        box.appendChild(retryBtn);
+        wrap.appendChild(box);
+      }
+    } finally {
+      if (refreshBtn) refreshBtn.disabled = false;
     }
   }
 
@@ -4209,6 +4275,7 @@
     $('theme-toggle').addEventListener('click', toggleTheme);
     $('logout-btn').addEventListener('click', () => logout());
     $('admin-btn').addEventListener('click', openAdminModal);
+    $('admin-refresh-btn').addEventListener('click', () => refreshAdminUsers());
     $('profile-btn').addEventListener('click', openProfileModal);
 
     // Mobile sidebar

@@ -52,6 +52,12 @@ async function initPostgres() {
     connectionString: connStr,
     ssl: shouldUsePgSsl(connStr) ? { rejectUnauthorized: false } : false,
     max: 10,
+    idleTimeoutMillis: 20000,
+    connectionTimeoutMillis: 15000,
+    keepAlive: true,
+  });
+  pgPool.on('error', (err) => {
+    console.error('PostgreSQL pool error:', err.message);
   });
 
   await pgPool.query(`
@@ -521,9 +527,34 @@ async function closeDb() {
   }
 }
 
+function isTransientPgError(err) {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '');
+  return (
+    code === 'ECONNRESET' ||
+    code === 'EPIPE' ||
+    code === '57P01' ||
+    code === '57P02' ||
+    code === '57P03' ||
+    code === '08006' ||
+    code === '08003' ||
+    /Connection terminated|ECONNRESET|socket hang up/i.test(msg)
+  );
+}
+
+async function pgQueryWithRetry(sql, params = []) {
+  try {
+    return await pgPool.query(sql, params);
+  } catch (err) {
+    if (!isTransientPgError(err)) throw err;
+    console.warn('Retrying transient PostgreSQL query error:', err.code || err.message);
+    return pgPool.query(sql, params);
+  }
+}
+
 async function queryGet(sql, params = []) {
   if (isPostgres) {
-    const res = await pgPool.query(toPgSql(sql), params);
+    const res = await pgQueryWithRetry(toPgSql(sql), params);
     return res.rows[0] || undefined;
   }
   return sqliteDb.prepare(sql).get(...params);
@@ -531,7 +562,7 @@ async function queryGet(sql, params = []) {
 
 async function queryAll(sql, params = []) {
   if (isPostgres) {
-    const res = await pgPool.query(toPgSql(sql), params);
+    const res = await pgQueryWithRetry(toPgSql(sql), params);
     return res.rows;
   }
   return sqliteDb.prepare(sql).all(...params);
@@ -539,7 +570,7 @@ async function queryAll(sql, params = []) {
 
 async function queryRun(sql, params = []) {
   if (isPostgres) {
-    const res = await pgPool.query(toPgSql(sql), params);
+    const res = await pgQueryWithRetry(toPgSql(sql), params);
     return { changes: Number(res.rowCount || 0), lastInsertRowid: null };
   }
   const res = sqliteDb.prepare(sql).run(...params);
@@ -549,7 +580,7 @@ async function queryRun(sql, params = []) {
 async function insertReturningId(sql, params = []) {
   if (isPostgres) {
     const pgSql = `${toPgSql(sql)} RETURNING id`;
-    const res = await pgPool.query(pgSql, params);
+    const res = await pgQueryWithRetry(pgSql, params);
     return Number(res.rows[0].id);
   }
   const res = sqliteDb.prepare(sql).run(...params);

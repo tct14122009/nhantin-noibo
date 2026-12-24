@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/css/style.css?v=22" />
+  <link rel="stylesheet" href="/css/style.css?v=23" />
 </head>
 <body>
   <!-- ========== AUTH VIEW ========== -->
@@ -541,7 +541,10 @@
         <button type="button" class="icon-btn modal-close" aria-label="Đóng">×</button>
       </div>
       <div class="modal-body">
-        <p class="modal-desc">Phân quyền Admin/Thành viên, đổi tên tài khoản, khóa hoặc mở khóa, đặt lại mật khẩu và xóa tài khoản thành viên.</p>
+        <div class="admin-toolbar">
+          <p class="modal-desc">Phân quyền Admin/Thành viên, đổi tên tài khoản, khóa hoặc mở khóa, đặt lại mật khẩu và xóa tài khoản thành viên.</p>
+          <button type="button" id="admin-refresh-btn" class="btn btn-outline btn-sm">↻ Tải lại</button>
+        </div>
         <div id="admin-error" class="form-error hidden"></div>
         <div id="admin-user-list" class="admin-table-wrap"></div>
       </div>
@@ -1231,9 +1234,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/js/stickers.js?v=22"></script>
-  <script src="/js/call.js?v=22"></script>
-  <script src="/js/activities.js?v=22"></script>
-  <script src="/js/app.js?v=22"></script>
+  <script src="/js/stickers.js?v=23"></script>
+  <script src="/js/call.js?v=23"></script>
+  <script src="/js/activities.js?v=23"></script>
+  <script src="/js/app.js?v=23"></script>
 </body>
 </html>
