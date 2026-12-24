@@ -112,6 +112,15 @@ app.use((req, res, next) => {
   next();
 });
 
+// Never cache authenticated API responses across users/proxies
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.setHeader('Vary', 'Authorization');
+  next();
+});
+
 const SAFE_INLINE_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif']);
 const SAFE_INLINE_AUDIO_EXTS = new Set(['.webm', '.ogg', '.mp3', '.m4a', '.wav', '.opus']);
 const MIME_BY_EXT = {

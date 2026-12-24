@@ -178,6 +178,22 @@ async function run() {
     const t2 = r2.data.token;
     const t3 = r3.data.token;
 
+    // 2b. Verify /api/auth/me isolation & strict no-store cache headers
+    const meAnon = await fetch(`${baseUrl}/api/auth/me`);
+    assert.equal(meAnon.status, 401);
+    assert.ok((meAnon.headers.get('cache-control') || '').includes('no-store'));
+    assert.ok((meAnon.headers.get('vary') || '').toLowerCase().includes('authorization'));
+
+    const me1Res = await fetch(`${baseUrl}/api/auth/me`, { headers: { Authorization: `Bearer ${t1}` } });
+    const me1Data = await me1Res.json();
+    const me2Res = await fetch(`${baseUrl}/api/auth/me`, { headers: { Authorization: `Bearer ${t2}` } });
+    const me2Data = await me2Res.json();
+    assert.equal(me1Res.status, 200);
+    assert.equal(me2Res.status, 200);
+    assert.equal(me1Data.user.username, 'alice');
+    assert.equal(me2Data.user.username, 'bob');
+    assert.notEqual(me1Data.user.id, me2Data.user.id);
+
     // 3. Admin permissions & lock/unlock
     const bobAdminAttempt = await apiJson(baseUrl, '/api/admin/users', { token: t2 });
     assert.equal(bobAdminAttempt.status, 403);

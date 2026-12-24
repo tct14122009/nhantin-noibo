@@ -37,8 +37,52 @@
     { id: 'stars', label: 'Sao băng', icon: '🌠' },
   ];
 
+  const SESSION_TOKEN_KEY = 'tuhop_session_token';
+  const REMEMBER_TOKEN_KEY = 'tuhop_remember_token';
+
+  // Clear legacy always-persisted token once so stale auto-logins reset cleanly
+  try {
+    localStorage.removeItem('tuhop_token');
+  } catch {
+    // ignore storage errors
+  }
+
+  function loadSavedToken() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('login') === '1') return '';
+      return (
+        sessionStorage.getItem(SESSION_TOKEN_KEY) ||
+        localStorage.getItem(REMEMBER_TOKEN_KEY) ||
+        ''
+      );
+    } catch {
+      return '';
+    }
+  }
+
+  function saveAuthToken(token, remember = false) {
+    try {
+      sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+      if (remember) localStorage.setItem(REMEMBER_TOKEN_KEY, token);
+      else localStorage.removeItem(REMEMBER_TOKEN_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function clearAuthToken() {
+    try {
+      sessionStorage.removeItem(SESSION_TOKEN_KEY);
+      localStorage.removeItem(REMEMBER_TOKEN_KEY);
+      localStorage.removeItem('tuhop_token');
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   const state = {
-    token: localStorage.getItem('tuhop_token') || '',
+    token: loadSavedToken(),
     user: null,
     users: [],
     conversations: [],
@@ -266,7 +310,7 @@
       headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(options.body);
     }
-    const res = await fetch(url, { ...options, headers });
+    const res = await fetch(url, { ...options, headers, cache: 'no-store' });
     let data = {};
     try {
       data = await res.json();
@@ -397,7 +441,7 @@
     state.replyTo = null;
     state.editingMessageId = null;
     state.onlineUserIds.clear();
-    localStorage.removeItem('tuhop_token');
+    clearAuthToken();
     showAuthView();
     if (message) showToast(message, true);
   }
@@ -3390,7 +3434,7 @@
         });
         state.token = data.token;
         state.user = data.user;
-        localStorage.setItem('tuhop_token', data.token);
+        saveAuthToken(data.token, Boolean($('login-remember')?.checked));
         await enterApp();
       } catch (err) {
         showAuthError(err.message);
@@ -3411,7 +3455,7 @@
         });
         state.token = data.token;
         state.user = data.user;
-        localStorage.setItem('tuhop_token', data.token);
+        saveAuthToken(data.token, Boolean($('reg-remember')?.checked));
         showToast(
           data.user.role === 'admin'
             ? 'Tài khoản đã được tạo với quyền Admin!'
