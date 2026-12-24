@@ -340,10 +340,15 @@
   }
 
   function closeAllModals() {
+    const themeWasOpen = !$('modal-theme')?.classList.contains('hidden');
     $('modal-overlay').classList.add('hidden');
     document.querySelectorAll('#modal-overlay > .modal, #modal-overlay > .lightbox').forEach((m) => {
       m.classList.add('hidden');
     });
+    if (themeWasOpen) {
+      const conv = getActiveConversation();
+      renderRoomEffect(conv?.bgEffect || 'none');
+    }
   }
 
   // ---------- Auth View ----------
@@ -920,62 +925,62 @@
         layer.appendChild(orb);
       }
     } else if (safeId === 'snow') {
-      for (let i = 0; i < 18; i += 1) {
+      for (let i = 0; i < 24; i += 1) {
         const el = document.createElement('span');
         el.className = 'fx-flake';
         el.style.setProperty('--x', `${(seeded(i, 1) * 100).toFixed(1)}%`);
-        el.style.setProperty('--size', `${(4 + seeded(i, 2) * 6).toFixed(1)}px`);
-        el.style.setProperty('--dur', `${(7 + seeded(i, 3) * 8).toFixed(2)}s`);
-        el.style.setProperty('--delay', `${(-seeded(i, 4) * 14).toFixed(2)}s`);
-        el.style.setProperty('--drift', `${(-26 + seeded(i, 5) * 52).toFixed(0)}px`);
+        el.style.setProperty('--size', `${(5 + seeded(i, 2) * 6).toFixed(1)}px`);
+        el.style.setProperty('--dur', `${(6 + seeded(i, 3) * 5).toFixed(2)}s`);
+        el.style.setProperty('--delay', `${(-seeded(i, 4) * 11).toFixed(2)}s`);
+        el.style.setProperty('--drift', `${(-28 + seeded(i, 5) * 56).toFixed(0)}px`);
         layer.appendChild(el);
       }
     } else if (safeId === 'sakura') {
-      for (let i = 0; i < 16; i += 1) {
+      for (let i = 0; i < 20; i += 1) {
         const el = document.createElement('span');
         el.className = 'fx-petal';
         el.style.setProperty('--x', `${(seeded(i, 6) * 100).toFixed(1)}%`);
-        el.style.setProperty('--size', `${(9 + seeded(i, 7) * 7).toFixed(1)}px`);
-        el.style.setProperty('--dur', `${(8 + seeded(i, 8) * 7).toFixed(2)}s`);
-        el.style.setProperty('--delay', `${(-seeded(i, 9) * 14).toFixed(2)}s`);
-        el.style.setProperty('--drift', `${(20 + seeded(i, 10) * 65).toFixed(0)}px`);
+        el.style.setProperty('--size', `${(10 + seeded(i, 7) * 8).toFixed(1)}px`);
+        el.style.setProperty('--dur', `${(7 + seeded(i, 8) * 5).toFixed(2)}s`);
+        el.style.setProperty('--delay', `${(-seeded(i, 9) * 12).toFixed(2)}s`);
+        el.style.setProperty('--drift', `${(24 + seeded(i, 10) * 68).toFixed(0)}px`);
         layer.appendChild(el);
       }
     } else if (safeId === 'fireflies') {
-      for (let i = 0; i < 16; i += 1) {
+      for (let i = 0; i < 20; i += 1) {
         const el = document.createElement('span');
         el.className = 'fx-firefly';
-        el.style.setProperty('--x', `${(6 + seeded(i, 11) * 88).toFixed(1)}%`);
-        el.style.setProperty('--y', `${(8 + seeded(i, 12) * 82).toFixed(1)}%`);
-        el.style.setProperty('--dur', `${(4 + seeded(i, 13) * 5).toFixed(2)}s`);
-        el.style.setProperty('--delay', `${(-seeded(i, 14) * 8).toFixed(2)}s`);
+        el.style.setProperty('--x', `${(5 + seeded(i, 11) * 90).toFixed(1)}%`);
+        el.style.setProperty('--y', `${(6 + seeded(i, 12) * 86).toFixed(1)}%`);
+        el.style.setProperty('--dur', `${(3.5 + seeded(i, 13) * 3).toFixed(2)}s`);
+        el.style.setProperty('--delay', `${(-seeded(i, 14) * 6).toFixed(2)}s`);
         layer.appendChild(el);
       }
     } else if (safeId === 'bubbles') {
-      for (let i = 0; i < 14; i += 1) {
+      for (let i = 0; i < 18; i += 1) {
         const el = document.createElement('span');
         el.className = 'fx-bubble';
         el.style.setProperty('--x', `${(4 + seeded(i, 15) * 92).toFixed(1)}%`);
-        el.style.setProperty('--size', `${(12 + seeded(i, 16) * 24).toFixed(0)}px`);
-        el.style.setProperty('--dur', `${(9 + seeded(i, 17) * 9).toFixed(2)}s`);
-        el.style.setProperty('--delay', `${(-seeded(i, 18) * 16).toFixed(2)}s`);
+        el.style.setProperty('--size', `${(14 + seeded(i, 16) * 26).toFixed(0)}px`);
+        el.style.setProperty('--dur', `${(7 + seeded(i, 17) * 6).toFixed(2)}s`);
+        el.style.setProperty('--delay', `${(-seeded(i, 18) * 13).toFixed(2)}s`);
         layer.appendChild(el);
       }
     } else if (safeId === 'stars') {
-      for (let i = 0; i < 22; i += 1) {
+      for (let i = 0; i < 26; i += 1) {
         const el = document.createElement('span');
         el.className = 'fx-twinkle';
         el.style.setProperty('--x', `${(seeded(i, 19) * 100).toFixed(1)}%`);
         el.style.setProperty('--y', `${(seeded(i, 20) * 100).toFixed(1)}%`);
-        el.style.setProperty('--dur', `${(2.2 + seeded(i, 21) * 3.8).toFixed(2)}s`);
-        el.style.setProperty('--delay', `${(-seeded(i, 22) * 5).toFixed(2)}s`);
+        el.style.setProperty('--dur', `${(1.8 + seeded(i, 21) * 2.8).toFixed(2)}s`);
+        el.style.setProperty('--delay', `${(-seeded(i, 22) * 4.5).toFixed(2)}s`);
         layer.appendChild(el);
       }
-      for (let i = 0; i < 3; i += 1) {
+      for (let i = 0; i < 4; i += 1) {
         const s = document.createElement('span');
         s.className = 'fx-shooting-star';
-        s.style.setProperty('--y', `${(8 + i * 26).toFixed(0)}%`);
-        s.style.setProperty('--delay', `${(i * 3.4).toFixed(1)}s`);
+        s.style.setProperty('--y', `${(6 + i * 21).toFixed(0)}%`);
+        s.style.setProperty('--delay', `${(i * 1.5).toFixed(1)}s`);
         layer.appendChild(s);
       }
     }
@@ -3304,6 +3309,7 @@
         btn.addEventListener('click', () => {
           state.draftRoomEffect = ef.id;
           renderRoomThemeModal();
+          renderRoomEffect(ef.id); // Live preview behind modal
         });
         eGrid.appendChild(btn);
       }
