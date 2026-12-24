@@ -72,8 +72,10 @@ async function initPostgres() {
       id SERIAL PRIMARY KEY,
       type TEXT NOT NULL CHECK(type IN ('dm','group')),
       name TEXT,
+      avatar_url TEXT NOT NULL DEFAULT '',
       theme_id TEXT NOT NULL DEFAULT 'default',
       wallpaper_url TEXT NOT NULL DEFAULT '',
+      bg_effect TEXT NOT NULL DEFAULT 'none',
       created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
       updated_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
@@ -159,6 +161,12 @@ async function initPostgres() {
     CREATE INDEX IF NOT EXISTS idx_polls_conv_id ON polls(conversation_id);
     CREATE INDEX IF NOT EXISTS idx_messages_expires ON messages(is_deleted, expires_at);
   `);
+
+  // Idempotent column migrations for existing PostgreSQL databases
+  await pgPool.query(`
+    ALTER TABLE conversations ADD COLUMN IF NOT EXISTS avatar_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE conversations ADD COLUMN IF NOT EXISTS bg_effect TEXT NOT NULL DEFAULT 'none';
+  `);
 }
 
 function getSqliteTableColumns(tableName) {
@@ -177,11 +185,17 @@ function runSqliteMigrations() {
   }
 
   const convCols = getSqliteTableColumns('conversations');
+  if (!convCols.has('avatar_url')) {
+    sqliteDb.exec("ALTER TABLE conversations ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
+  }
   if (!convCols.has('theme_id')) {
     sqliteDb.exec("ALTER TABLE conversations ADD COLUMN theme_id TEXT NOT NULL DEFAULT 'default'");
   }
   if (!convCols.has('wallpaper_url')) {
     sqliteDb.exec("ALTER TABLE conversations ADD COLUMN wallpaper_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!convCols.has('bg_effect')) {
+    sqliteDb.exec("ALTER TABLE conversations ADD COLUMN bg_effect TEXT NOT NULL DEFAULT 'none'");
   }
 
   const reactCols = getSqliteTableColumns('message_reactions');
@@ -305,8 +319,10 @@ function initSqlite() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       type TEXT NOT NULL CHECK(type IN ('dm','group')),
       name TEXT,
+      avatar_url TEXT NOT NULL DEFAULT '',
       theme_id TEXT NOT NULL DEFAULT 'default',
       wallpaper_url TEXT NOT NULL DEFAULT '',
+      bg_effect TEXT NOT NULL DEFAULT 'none',
       created_by INTEGER REFERENCES users(id),
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -735,8 +751,10 @@ async function getConversationDetail(conversationId, viewerUserId) {
           ? otherUser.nickname || otherUser.displayName
           : 'Tin nhắn riêng'
         : conv.name,
+    avatarUrl: conv.avatar_url || '',
     themeId: conv.theme_id || 'default',
     wallpaperUrl: conv.wallpaper_url || '',
+    bgEffect: conv.bg_effect || 'none',
     createdBy: conv.created_by !== null && conv.created_by !== undefined ? Number(conv.created_by) : null,
     createdAt: conv.created_at,
     updatedAt: conv.updated_at,
@@ -799,8 +817,9 @@ async function purgeExpiredMessages() {
       const inUseMsg = await queryGet('SELECT 1 AS ok FROM messages WHERE file_url = ? LIMIT 1', [url]);
       const inUseAvatar = await queryGet('SELECT 1 AS ok FROM users WHERE avatar_url = ? LIMIT 1', [url]);
       const inUseWallpaper = await queryGet('SELECT 1 AS ok FROM conversations WHERE wallpaper_url = ? LIMIT 1', [url]);
+      const inUseGroupAvatar = await queryGet('SELECT 1 AS ok FROM conversations WHERE avatar_url = ? LIMIT 1', [url]);
       const inUseSticker = await queryGet('SELECT 1 AS ok FROM custom_stickers WHERE image_url = ? LIMIT 1', [url]);
-      if (!inUseMsg && !inUseAvatar && !inUseWallpaper && !inUseSticker) {
+      if (!inUseMsg && !inUseAvatar && !inUseWallpaper && !inUseGroupAvatar && !inUseSticker) {
         const fname = path.basename(url);
         await queryRun('DELETE FROM stored_files WHERE filename = ?', [fname]);
       }

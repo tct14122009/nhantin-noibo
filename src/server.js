@@ -235,6 +235,15 @@ const ALLOWED_THEMES = {
   night: 'Đêm Cà Phê',
 };
 const ALLOWED_PATTERNS = new Set(['pattern:dots', 'pattern:grid', 'pattern:waves', 'pattern:cafe']);
+const ALLOWED_BG_EFFECTS = {
+  none: 'Không hiệu ứng',
+  aurora: 'Cực quang dịu',
+  snow: 'Tuyết rơi',
+  sakura: 'Hoa anh đào',
+  fireflies: 'Đom đóm lung linh',
+  bubbles: 'Bong bóng bay',
+  stars: 'Sao băng đêm',
+};
 const ALLOWED_TTL_SECONDS = new Set([10, 30, 60, 300]);
 
 const onlineUsers = new Map(); // userId -> Set<socketId>
@@ -1069,25 +1078,69 @@ app.patch('/api/conversations/:id/nicknames', requireAuth, async (req, res) => {
   }
 });
 
-// Update room theme & wallpaper
+// Update group avatar
+app.patch('/api/conversations/:id/avatar', requireAuth, async (req, res) => {
+  try {
+    const convId = Number(req.params.id);
+    if (!convId || !(await isConversationMember(convId, req.user.id))) {
+      return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
+    }
+    const conv = await queryGet('SELECT id, type FROM conversations WHERE id = ?', [convId]);
+    if (!conv || conv.type !== 'group') {
+      return res.status(400).json({ error: 'Chỉ có thể đặt ảnh đại diện cho nhóm chat.' });
+    }
+
+    const avatarUrl = String(req.body?.avatarUrl || '').trim();
+    if (avatarUrl !== '' && !isSafeImageUploadUrl(avatarUrl)) {
+      return res.status(400).json({ error: 'Đường dẫn ảnh đại diện nhóm không hợp lệ.' });
+    }
+
+    await queryRun('UPDATE conversations SET avatar_url = ?, updated_at = ? WHERE id = ?', [
+      avatarUrl,
+      nowUtc(),
+      convId,
+    ]);
+
+    const actor = await getMemberEffectiveName(convId, req.user.id, req.user.displayName);
+    const text = avatarUrl
+      ? `🖼️ ${actor} đã đổi ảnh đại diện nhóm`
+      : `🖼️ ${actor} đã gỡ ảnh đại diện nhóm`;
+    const sysMsg = await createSystemMessage(convId, req.user.id, text, 'system');
+    if (io) io.to(`conv:${convId}`).emit('message:new', sysMsg);
+
+    await emitConversationUpdate(convId, 'conversation:updated');
+    res.json({
+      ok: true,
+      conversation: enrichConversationForViewer(await getConversationDetail(convId, req.user.id)),
+    });
+  } catch (err) {
+    console.error('Update group avatar error:', err);
+    res.status(500).json({ error: 'Không thể cập nhật ảnh đại diện nhóm.' });
+  }
+});
+
+// Update room theme, wallpaper & background effect
 app.patch('/api/conversations/:id/theme', requireAuth, async (req, res) => {
   try {
     const convId = Number(req.params.id);
     if (!convId || !(await isConversationMember(convId, req.user.id))) {
       return res.status(403).json({ error: 'Bạn không thuộc cuộc trò chuyện này.' });
     }
-    const conv = await queryGet('SELECT id, theme_id, wallpaper_url FROM conversations WHERE id = ?', [
-      convId,
-    ]);
+    const conv = await queryGet(
+      'SELECT id, theme_id, wallpaper_url, bg_effect FROM conversations WHERE id = ?',
+      [convId]
+    );
     if (!conv) {
       return res.status(404).json({ error: 'Không tìm thấy cuộc trò chuyện.' });
     }
 
     let nextTheme = conv.theme_id || 'default';
     let nextWallpaper = conv.wallpaper_url || '';
+    let nextEffect = conv.bg_effect || 'none';
     const themeChanged = typeof req.body?.themeId === 'string' && req.body.themeId !== nextTheme;
     const wallpaperChanged =
       typeof req.body?.wallpaperUrl === 'string' && req.body.wallpaperUrl !== nextWallpaper;
+    const effectChanged = typeof req.body?.bgEffect === 'string' && req.body.bgEffect !== nextEffect;
 
     if (typeof req.body?.themeId === 'string') {
       if (!Object.prototype.hasOwnProperty.call(ALLOWED_THEMES, req.body.themeId)) {
@@ -1103,18 +1156,31 @@ app.patch('/api/conversations/:id/theme', requireAuth, async (req, res) => {
       nextWallpaper = req.body.wallpaperUrl;
     }
 
-    await queryRun('UPDATE conversations SET theme_id = ?, wallpaper_url = ?, updated_at = ? WHERE id = ?', [
-      nextTheme,
-      nextWallpaper,
-      nowUtc(),
-      convId,
-    ]);
+    if (typeof req.body?.bgEffect === 'string') {
+      if (!Object.prototype.hasOwnProperty.call(ALLOWED_BG_EFFECTS, req.body.bgEffect)) {
+        return res.status(400).json({ error: 'Hiệu ứng nền không hợp lệ.' });
+      }
+      nextEffect = req.body.bgEffect;
+    }
 
-    if (themeChanged || wallpaperChanged) {
+    await queryRun(
+      'UPDATE conversations SET theme_id = ?, wallpaper_url = ?, bg_effect = ?, updated_at = ? WHERE id = ?',
+      [nextTheme, nextWallpaper, nextEffect, nowUtc(), convId]
+    );
+
+    if (themeChanged || wallpaperChanged || effectChanged) {
       const actor = await getMemberEffectiveName(convId, req.user.id, req.user.displayName);
-      const text = themeChanged
-        ? `🎨 ${actor} đã đổi chủ đề phòng chat thành "${ALLOWED_THEMES[nextTheme]}"`
-        : `🖼️ ${actor} đã cập nhật hình nền phòng chat`;
+      let text = '';
+      if (themeChanged) {
+        text = `🎨 ${actor} đã đổi chủ đề phòng chat thành "${ALLOWED_THEMES[nextTheme]}"`;
+      } else if (effectChanged) {
+        text =
+          nextEffect === 'none'
+            ? `✨ ${actor} đã tắt hiệu ứng nền phòng chat`
+            : `✨ ${actor} đã chọn hiệu ứng nền "${ALLOWED_BG_EFFECTS[nextEffect]}"`;
+      } else {
+        text = `🖼️ ${actor} đã cập nhật hình nền phòng chat`;
+      }
       const sysMsg = await createSystemMessage(convId, req.user.id, text, 'system');
       if (io) io.to(`conv:${convId}`).emit('message:new', sysMsg);
     }

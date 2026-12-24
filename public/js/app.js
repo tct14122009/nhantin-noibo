@@ -27,6 +27,15 @@
     { id: 'pattern:waves', label: 'Sóng dịu' },
     { id: 'pattern:cafe', label: 'Cà phê' },
   ];
+  const ROOM_EFFECTS = [
+    { id: 'none', label: 'Tắt', icon: '🚫' },
+    { id: 'aurora', label: 'Cực quang', icon: '🌌' },
+    { id: 'snow', label: 'Tuyết rơi', icon: '❄️' },
+    { id: 'sakura', label: 'Hoa anh đào', icon: '🌸' },
+    { id: 'fireflies', label: 'Đom đóm', icon: '✨' },
+    { id: 'bubbles', label: 'Bong bóng', icon: '🫧' },
+    { id: 'stars', label: 'Sao băng', icon: '🌠' },
+  ];
 
   const state = {
     token: localStorage.getItem('tuhop_token') || '',
@@ -42,6 +51,8 @@
     messageTtlSeconds: 0,
     draftRoomTheme: 'default',
     draftRoomWallpaper: '',
+    draftRoomEffect: 'none',
+    activeBgEffect: '',
     drawerMediaTab: 'images',
     drawerMediaData: null,
     customStickers: [],
@@ -283,7 +294,7 @@
 
   function fillAvatarContent(el, name, avatarUrl, isGroup = false) {
     el.innerHTML = '';
-    if (avatarUrl && !isGroup) {
+    if (avatarUrl) {
       const img = document.createElement('img');
       img.src = avatarUrl;
       img.alt = name || '';
@@ -824,7 +835,7 @@
         isGroup: !isDm,
         showDot: isDm,
         online,
-        avatarUrl: isDm ? conv.otherUser?.avatarUrl || '' : '',
+        avatarUrl: isDm ? conv.otherUser?.avatarUrl || '' : conv.avatarUrl || '',
       })
     );
 
@@ -888,23 +899,106 @@
     return `${prefix}${msg.content}`;
   }
 
+  function renderRoomEffect(effectId = 'none') {
+    const layer = $('room-effect-layer');
+    if (!layer) return;
+    const safeId = ROOM_EFFECTS.some((e) => e.id === effectId) ? effectId : 'none';
+    if (state.activeBgEffect === safeId) return;
+    state.activeBgEffect = safeId;
+    layer.dataset.effect = safeId;
+    layer.innerHTML = '';
+
+    const seeded = (i, salt) => {
+      const x = Math.sin(i * 127.1 + salt * 311.7) * 43758.5453;
+      return x - Math.floor(x);
+    };
+
+    if (safeId === 'aurora') {
+      for (let i = 1; i <= 3; i += 1) {
+        const orb = document.createElement('span');
+        orb.className = `fx-orb fx-orb-${i}`;
+        layer.appendChild(orb);
+      }
+    } else if (safeId === 'snow') {
+      for (let i = 0; i < 18; i += 1) {
+        const el = document.createElement('span');
+        el.className = 'fx-flake';
+        el.style.setProperty('--x', `${(seeded(i, 1) * 100).toFixed(1)}%`);
+        el.style.setProperty('--size', `${(4 + seeded(i, 2) * 6).toFixed(1)}px`);
+        el.style.setProperty('--dur', `${(7 + seeded(i, 3) * 8).toFixed(2)}s`);
+        el.style.setProperty('--delay', `${(-seeded(i, 4) * 14).toFixed(2)}s`);
+        el.style.setProperty('--drift', `${(-26 + seeded(i, 5) * 52).toFixed(0)}px`);
+        layer.appendChild(el);
+      }
+    } else if (safeId === 'sakura') {
+      for (let i = 0; i < 16; i += 1) {
+        const el = document.createElement('span');
+        el.className = 'fx-petal';
+        el.style.setProperty('--x', `${(seeded(i, 6) * 100).toFixed(1)}%`);
+        el.style.setProperty('--size', `${(9 + seeded(i, 7) * 7).toFixed(1)}px`);
+        el.style.setProperty('--dur', `${(8 + seeded(i, 8) * 7).toFixed(2)}s`);
+        el.style.setProperty('--delay', `${(-seeded(i, 9) * 14).toFixed(2)}s`);
+        el.style.setProperty('--drift', `${(20 + seeded(i, 10) * 65).toFixed(0)}px`);
+        layer.appendChild(el);
+      }
+    } else if (safeId === 'fireflies') {
+      for (let i = 0; i < 16; i += 1) {
+        const el = document.createElement('span');
+        el.className = 'fx-firefly';
+        el.style.setProperty('--x', `${(6 + seeded(i, 11) * 88).toFixed(1)}%`);
+        el.style.setProperty('--y', `${(8 + seeded(i, 12) * 82).toFixed(1)}%`);
+        el.style.setProperty('--dur', `${(4 + seeded(i, 13) * 5).toFixed(2)}s`);
+        el.style.setProperty('--delay', `${(-seeded(i, 14) * 8).toFixed(2)}s`);
+        layer.appendChild(el);
+      }
+    } else if (safeId === 'bubbles') {
+      for (let i = 0; i < 14; i += 1) {
+        const el = document.createElement('span');
+        el.className = 'fx-bubble';
+        el.style.setProperty('--x', `${(4 + seeded(i, 15) * 92).toFixed(1)}%`);
+        el.style.setProperty('--size', `${(12 + seeded(i, 16) * 24).toFixed(0)}px`);
+        el.style.setProperty('--dur', `${(9 + seeded(i, 17) * 9).toFixed(2)}s`);
+        el.style.setProperty('--delay', `${(-seeded(i, 18) * 16).toFixed(2)}s`);
+        layer.appendChild(el);
+      }
+    } else if (safeId === 'stars') {
+      for (let i = 0; i < 22; i += 1) {
+        const el = document.createElement('span');
+        el.className = 'fx-twinkle';
+        el.style.setProperty('--x', `${(seeded(i, 19) * 100).toFixed(1)}%`);
+        el.style.setProperty('--y', `${(seeded(i, 20) * 100).toFixed(1)}%`);
+        el.style.setProperty('--dur', `${(2.2 + seeded(i, 21) * 3.8).toFixed(2)}s`);
+        el.style.setProperty('--delay', `${(-seeded(i, 22) * 5).toFixed(2)}s`);
+        layer.appendChild(el);
+      }
+      for (let i = 0; i < 3; i += 1) {
+        const s = document.createElement('span');
+        s.className = 'fx-shooting-star';
+        s.style.setProperty('--y', `${(8 + i * 26).toFixed(0)}%`);
+        s.style.setProperty('--delay', `${(i * 3.4).toFixed(1)}s`);
+        layer.appendChild(s);
+      }
+    }
+  }
+
   function applyRoomTheme(conv) {
     const pane = $('chat-pane');
-    const stream = $('message-stream');
-    if (!pane || !stream) return;
+    const stage = $('message-stage');
+    if (!pane || !stage) return;
     const themeId = conv?.themeId || 'default';
     const wp = conv?.wallpaperUrl || '';
     pane.setAttribute('data-room-theme', themeId);
-    stream.removeAttribute('data-room-pattern');
-    stream.classList.remove('has-custom-wallpaper');
-    stream.style.removeProperty('--room-wallpaper');
+    stage.removeAttribute('data-room-pattern');
+    stage.classList.remove('has-custom-wallpaper');
+    stage.style.removeProperty('--room-wallpaper');
 
     if (wp.startsWith('pattern:')) {
-      stream.setAttribute('data-room-pattern', wp.slice('pattern:'.length));
+      stage.setAttribute('data-room-pattern', wp.slice('pattern:'.length));
     } else if (wp.startsWith('/uploads/')) {
-      stream.classList.add('has-custom-wallpaper');
-      stream.style.setProperty('--room-wallpaper', `url("${encodeURI(wp)}")`);
+      stage.classList.add('has-custom-wallpaper');
+      stage.style.setProperty('--room-wallpaper', `url("${encodeURI(wp)}")`);
     }
+    renderRoomEffect(conv?.bgEffect || 'none');
   }
 
   function formatRemainingShort(expiresAtStr) {
@@ -968,7 +1062,12 @@
     const avatarEl = $('chat-avatar');
     avatarEl.className = `avatar avatar-md${!isDm ? ' is-group' : ''}`;
     avatarEl.style.background = getConvDisplayColor(conv);
-    fillAvatarContent(avatarEl, conv.name, isDm ? conv.otherUser?.avatarUrl || '' : '', !isDm);
+    fillAvatarContent(
+      avatarEl,
+      conv.name,
+      isDm ? conv.otherUser?.avatarUrl || '' : conv.avatarUrl || '',
+      !isDm
+    );
     if (isDm) {
       const dot = document.createElement('span');
       dot.className = `status-dot${online ? ' online' : ''}`;
@@ -2455,7 +2554,7 @@
       createAvatarEl(conv.name, getConvDisplayColor(conv), {
         size: 'lg',
         isGroup: !isDm,
-        avatarUrl: isDm ? conv.otherUser?.avatarUrl || '' : '',
+        avatarUrl: isDm ? conv.otherUser?.avatarUrl || '' : conv.avatarUrl || '',
       })
     );
     const title = document.createElement('h4');
@@ -2467,10 +2566,79 @@
     hero.appendChild(title);
     hero.appendChild(sub);
 
+    if (!isDm) {
+      const avtActions = document.createElement('div');
+      avtActions.className = 'drawer-hero-actions';
+      const avtInput = document.createElement('input');
+      avtInput.type = 'file';
+      avtInput.accept = 'image/*';
+      avtInput.className = 'hidden';
+      avtInput.id = 'group-avatar-input';
+      avtInput.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        const form = new FormData();
+        form.append('file', file);
+        try {
+          const uploaded = await api('/api/upload', { method: 'POST', body: form });
+          if (uploaded.msgType !== 'image') {
+            showToast('Vui lòng chọn tệp hình ảnh (PNG, JPG, WebP...).', true);
+            return;
+          }
+          const data = await api(`/api/conversations/${conv.id}/avatar`, {
+            method: 'PATCH',
+            body: { avatarUrl: uploaded.url },
+          });
+          upsertConversation(data.conversation);
+          renderConversations();
+          renderChatHeader();
+          renderInfoDrawer();
+          showToast('Đã cập nhật ảnh đại diện nhóm!');
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+
+      const uploadAvtBtn = document.createElement('button');
+      uploadAvtBtn.type = 'button';
+      uploadAvtBtn.id = 'group-avatar-upload-btn';
+      uploadAvtBtn.className = 'btn btn-soft btn-sm';
+      uploadAvtBtn.textContent = '🖼️ Đổi ảnh nhóm';
+      uploadAvtBtn.addEventListener('click', () => avtInput.click());
+
+      avtActions.appendChild(avtInput);
+      avtActions.appendChild(uploadAvtBtn);
+
+      if (conv.avatarUrl) {
+        const clearAvtBtn = document.createElement('button');
+        clearAvtBtn.type = 'button';
+        clearAvtBtn.className = 'btn btn-outline btn-sm';
+        clearAvtBtn.textContent = 'Gỡ ảnh';
+        clearAvtBtn.addEventListener('click', async () => {
+          try {
+            const data = await api(`/api/conversations/${conv.id}/avatar`, {
+              method: 'PATCH',
+              body: { avatarUrl: '' },
+            });
+            upsertConversation(data.conversation);
+            renderConversations();
+            renderChatHeader();
+            renderInfoDrawer();
+            showToast('Đã gỡ ảnh đại diện nhóm.');
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        avtActions.appendChild(clearAvtBtn);
+      }
+      hero.appendChild(avtActions);
+    }
+
     const themeBtn = document.createElement('button');
     themeBtn.type = 'button';
     themeBtn.className = 'btn btn-soft btn-sm';
-    themeBtn.textContent = '🎨 Đổi chủ đề & hình nền';
+    themeBtn.textContent = '🎨 Chủ đề, nền & hiệu ứng';
     themeBtn.addEventListener('click', openRoomThemeModal);
     hero.appendChild(themeBtn);
 
@@ -3082,6 +3250,7 @@
     if (!conv) return;
     state.draftRoomTheme = conv.themeId || 'default';
     state.draftRoomWallpaper = conv.wallpaperUrl || '';
+    state.draftRoomEffect = conv.bgEffect || 'none';
     $('theme-form-error').classList.add('hidden');
     $('wallpaper-status').textContent = '';
     renderRoomThemeModal();
@@ -3121,6 +3290,23 @@
         renderRoomThemeModal();
       });
       pGrid.appendChild(btn);
+    }
+
+    const eGrid = $('effect-grid');
+    if (eGrid) {
+      eGrid.innerHTML = '';
+      for (const ef of ROOM_EFFECTS) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `effect-btn${state.draftRoomEffect === ef.id ? ' selected' : ''}`;
+        btn.dataset.effectId = ef.id;
+        btn.textContent = `${ef.icon} ${ef.label}`;
+        btn.addEventListener('click', () => {
+          state.draftRoomEffect = ef.id;
+          renderRoomThemeModal();
+        });
+        eGrid.appendChild(btn);
+      }
     }
 
     const preview = $('wallpaper-preview');
@@ -3649,6 +3835,7 @@
           body: {
             themeId: state.draftRoomTheme,
             wallpaperUrl: state.draftRoomWallpaper,
+            bgEffect: state.draftRoomEffect,
           },
         });
         upsertConversation(data.conversation);

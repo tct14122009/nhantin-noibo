@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/css/style.css?v=12" />
+  <link rel="stylesheet" href="/css/style.css?v=13" />
 </head>
 <body>
   <!-- ========== AUTH VIEW ========== -->
@@ -294,9 +294,12 @@
         </div>
 
         <!-- Messages -->
-        <div id="message-stream" class="message-stream">
-          <button type="button" id="load-more-btn" class="load-more-btn hidden">Xem tin nhắn cũ hơn</button>
-          <div id="messages-container" class="messages-container"></div>
+        <div id="message-stage" class="message-stage">
+          <div id="room-effect-layer" class="room-effect-layer" aria-hidden="true"></div>
+          <div id="message-stream" class="message-stream">
+            <button type="button" id="load-more-btn" class="load-more-btn hidden">Xem tin nhắn cũ hơn</button>
+            <div id="messages-container" class="messages-container"></div>
+          </div>
         </div>
 
         <!-- Typing Indicator -->
@@ -580,10 +583,10 @@
       <div id="pinned-list" class="modal-body pinned-list"></div>
     </div>
 
-    <!-- Room Theme & Wallpaper Modal -->
+    <!-- Room Theme, Wallpaper & Effect Modal -->
     <div id="modal-theme" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-theme-title">
       <div class="modal-header">
-        <h3 id="modal-theme-title">Chủ đề &amp; Hình nền phòng chat</h3>
+        <h3 id="modal-theme-title">Chủ đề, Hình nền &amp; Hiệu ứng</h3>
         <button type="button" class="icon-btn modal-close" aria-label="Đóng">×</button>
       </div>
       <form id="room-theme-form" class="modal-body">
@@ -594,6 +597,10 @@
         <div class="field">
           <span>Hình nền họa tiết</span>
           <div id="pattern-grid" class="pattern-grid"></div>
+        </div>
+        <div class="field">
+          <span>Hiệu ứng nền động</span>
+          <div id="effect-grid" class="effect-grid"></div>
         </div>
         <div class="field">
           <span>Hoặc tải ảnh nền riêng</span>
@@ -1069,9 +1076,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/js/stickers.js?v=12"></script>
-  <script src="/js/call.js?v=12"></script>
-  <script src="/js/activities.js?v=12"></script>
-  <script src="/js/app.js?v=12"></script>
+  <script src="/js/stickers.js?v=13"></script>
+  <script src="/js/call.js?v=13"></script>
+  <script src="/js/activities.js?v=13"></script>
+  <script src="/js/app.js?v=13"></script>
 </body>
 </html>

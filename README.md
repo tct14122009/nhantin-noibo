@@ -13,7 +13,7 @@
   - Gửi ảnh (kéo thả, dán từ clipboard hoặc chọn tệp), tệp đính kèm (tối đa 15MB), **tin nhắn thoại** (ghi âm trực tiếp), hỗ trợ **xem trước khi gửi** (xem ảnh/chú thích, nghe lại bản ghi âm, xem trước link YouTube trước khi bấm Gửi), và **kho 28 Sticker tiếng Việt** (3 bộ: *Hội bạn*, *Cảm xúc*, *Ăn chơi*), hỗ trợ **tạo sticker meme từ ảnh riêng** và **chế độ Thả bay** khắp màn hình chat & cuộc gọi.
   - **Tạo bình chọn (Poll)** (chọn 1 hoặc nhiều đáp án), **ghim tin nhắn**, **sửa tin nhắn đã gửi**, **tag `@username`** có gợi ý tự động, **trạng thái Đã xem** bằng avatar nhỏ, và **xem trước link YouTube** ngay trong khung chat.
   - **Tin nhắn tự hủy**: hẹn giờ tự xóa (10s / 30s / 1 phút / 5 phút) ngay trên khung nhập tin nhắn, đếm ngược trực tiếp và tự xóa vĩnh viễn trên server.
-  - **Chủ đề màu sắc & hình nền riêng cho từng phòng chat**: 6 tông màu chủ đề, 4 họa tiết nền có sẵn hoặc tải ảnh nền riêng — đồng bộ trực tiếp cho cả phòng.
+  - **Ảnh đại diện nhóm, Chủ đề màu sắc, Hình nền & Hiệu ứng nền động**: đổi ảnh đại diện cho từng nhóm chat, chọn 6 tông màu chủ đề, 4 họa tiết nền (hoặc ảnh nền riêng) kèm **6 hiệu ứng nền động** (*Cực quang, Tuyết rơi, Hoa anh đào, Đom đóm, Bong bóng, Sao băng*) — đồng bộ trực tiếp cho cả phòng.
   - **Kho Ảnh / Tệp / Link chung**: xem lại toàn bộ ảnh (có lightbox), tệp/bản ghi âm và link đã chia sẻ trong phòng ngay tại ngăn Thông tin.
   - **Cài như App (PWA) & Thông báo nổi**: cài đặt ra màn hình chính điện thoại/máy tính, bật nút chuông để nhận thông báo nổi khi có tin nhắn hoặc cuộc gọi đến lúc ở tab khác.
   - **Upload ảnh đại diện thật** trong phần Hồ sơ cá nhân.

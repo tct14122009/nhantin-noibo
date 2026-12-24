@@ -1152,6 +1152,73 @@ async function run() {
     s1.emit('stream:leave', { conversationId: dmId });
     await streamEndedP;
 
+    // 10q. Group Avatar & Animated Background Effects
+    const badAvtNonMem = await apiJson(baseUrl, `/api/conversations/${grpId}/avatar`, {
+      method: 'PATCH',
+      token: t3,
+      body: { avatarUrl: imgData.url },
+    });
+    assert.equal(badAvtNonMem.status, 403);
+
+    const badAvtDm = await apiJson(baseUrl, `/api/conversations/${dmId}/avatar`, {
+      method: 'PATCH',
+      token: t1,
+      body: { avatarUrl: imgData.url },
+    });
+    assert.equal(badAvtDm.status, 400);
+
+    const badAvtUrl = await apiJson(baseUrl, `/api/conversations/${grpId}/avatar`, {
+      method: 'PATCH',
+      token: t1,
+      body: { avatarUrl: 'https://evil.com/x.png' },
+    });
+    assert.equal(badAvtUrl.status, 400);
+
+    const grpAvtEvP = waitForEvent(
+      s2,
+      'conversation:updated',
+      4000,
+      (c) => c.id === grpId && c.avatarUrl === imgData.url
+    );
+    const setGrpAvt = await apiJson(baseUrl, `/api/conversations/${grpId}/avatar`, {
+      method: 'PATCH',
+      token: t1,
+      body: { avatarUrl: imgData.url },
+    });
+    assert.equal(setGrpAvt.status, 200);
+    assert.equal(setGrpAvt.data.conversation.avatarUrl, imgData.url);
+    await grpAvtEvP;
+
+    const clearGrpAvt = await apiJson(baseUrl, `/api/conversations/${grpId}/avatar`, {
+      method: 'PATCH',
+      token: t1,
+      body: { avatarUrl: '' },
+    });
+    assert.equal(clearGrpAvt.status, 200);
+    assert.equal(clearGrpAvt.data.conversation.avatarUrl, '');
+
+    const badEffect = await apiJson(baseUrl, `/api/conversations/${grpId}/theme`, {
+      method: 'PATCH',
+      token: t1,
+      body: { bgEffect: 'matrix-hack' },
+    });
+    assert.equal(badEffect.status, 400);
+
+    const effectEvP = waitForEvent(
+      s2,
+      'conversation:updated',
+      4000,
+      (c) => c.id === grpId && c.bgEffect === 'sakura'
+    );
+    const okEffect = await apiJson(baseUrl, `/api/conversations/${grpId}/theme`, {
+      method: 'PATCH',
+      token: t1,
+      body: { bgEffect: 'sakura' },
+    });
+    assert.equal(okEffect.status, 200);
+    assert.equal(okEffect.data.conversation.bgEffect, 'sakura');
+    await effectEvP;
+
     // 11. Legacy DB auto-migration test (in a subprocess against an old schema DB)
     const legacyDbPath = path.join(tmpDir, 'legacy.db');
     const { DatabaseSync } = require('node:sqlite');
@@ -1179,7 +1246,7 @@ async function run() {
           await queryRun("INSERT INTO messages (conversation_id, sender_id, content, msg_type) VALUES (1, 1, '', 'audio')");
           await queryRun("UPDATE users SET avatar_url = '/uploads/a.png' WHERE id = 1");
           await queryRun("UPDATE conversation_members SET nickname = 'Boss' WHERE conversation_id = 1 AND user_id = 1");
-          await queryRun("UPDATE conversations SET theme_id = 'ocean', wallpaper_url = 'pattern:dots' WHERE id = 1");
+          await queryRun("UPDATE conversations SET avatar_url = '/uploads/grp.png', theme_id = 'ocean', wallpaper_url = 'pattern:dots', bg_effect = 'aurora' WHERE id = 1");
           await queryRun("INSERT INTO messages (conversation_id, sender_id, content, msg_type, ttl_seconds, is_expired) VALUES (1, 1, '', 'text', 10, 1)");
           await closeDb();
         })().catch((e) => { console.error(e); process.exit(1); });
