@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/css/style.css?v=11" />
+  <link rel="stylesheet" href="/css/style.css?v=12" />
 </head>
 <body>
   <!-- ========== AUTH VIEW ========== -->
@@ -226,6 +226,7 @@
               </button>
               <div id="activity-menu" class="act-menu hidden">
                 <button type="button" data-open-activity="stream">🖥️ Chiếu trình duyệt / Màn hình</button>
+                <button type="button" data-open-activity="embed">🌐 Nhúng trang web</button>
                 <button type="button" data-open-activity="watch">🎵 Xem &amp; Nghe chung (Playlist)</button>
                 <button type="button" data-open-activity="caro">⭕ Chơi Cờ Caro</button>
                 <button type="button" data-open-activity="chess">♟️ Chơi Cờ Vua</button>
@@ -727,6 +728,7 @@
     <div class="activity-header">
       <div class="act-tabs">
         <button type="button" class="act-tab" data-act-tab="stream">🖥️ Chiếu</button>
+        <button type="button" class="act-tab" data-act-tab="embed">🌐 Web</button>
         <button type="button" class="act-tab active" data-act-tab="watch">🎵 Nhạc</button>
         <button type="button" class="act-tab" data-act-tab="caro">⭕ Caro</button>
         <button type="button" class="act-tab" data-act-tab="chess">♟️ Cờ Vua</button>
@@ -766,6 +768,45 @@
         <div id="stream-empty" class="watch-empty">
           Chưa có ai đang chiếu màn hình. Nhập tiêu đề và bấm <strong>Bắt đầu chiếu</strong> để cả phòng cùng xem bất kỳ trang web nào!
         </div>
+      </div>
+    </div>
+
+    <!-- Web Embed View -->
+    <div id="act-view-embed" class="act-body hidden">
+      <form id="embed-load-form" class="embed-form">
+        <input type="text" id="embed-url-input" placeholder="Dán link https://... hoặc mã <iframe> để mở chung..." />
+        <button type="submit" class="btn btn-primary btn-sm">🌐 Nhúng</button>
+      </form>
+      <div id="embed-presets" class="embed-presets"></div>
+      <div id="embed-live-bar" class="embed-live-bar hidden">
+        <span id="embed-meta" class="embed-meta"></span>
+        <div class="embed-live-actions">
+          <button type="button" id="embed-reload-btn" class="btn btn-outline btn-sm">🔄 Tải lại</button>
+          <button type="button" id="embed-fullscreen-btn" class="btn btn-outline btn-sm">Toàn màn hình</button>
+          <a id="embed-open-tab-link" class="btn btn-outline btn-sm" href="#" target="_blank" rel="noopener noreferrer">↗ Mở tab mới</a>
+          <button type="button" id="embed-stop-btn" class="btn btn-danger btn-sm">Đóng</button>
+        </div>
+      </div>
+      <div id="embed-stage" class="embed-stage">
+        <iframe
+          id="embed-iframe"
+          class="embed-iframe hidden"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-pointer-lock allow-presentation"
+          referrerpolicy="no-referrer"
+          allow="fullscreen; autoplay; clipboard-read; clipboard-write; gamepad"
+          allowfullscreen
+          title="Trang web được nhúng"
+        ></iframe>
+        <div id="embed-empty" class="watch-empty">
+          Chọn nhanh một trang web gợi ý hoặc dán link <strong>https://...</strong> / mã <strong>&lt;iframe&gt;</strong> để cả phòng cùng mở!
+        </div>
+      </div>
+      <p class="stream-tip">
+        💡 Một số trang web lớn tự chặn nhúng iframe. Nếu thấy màn hình trắng hoặc báo từ chối kết nối, bấm <strong>↗ Mở tab mới</strong> hoặc dùng tab <strong>🖥️ Chiếu</strong> để chia sẻ tab trình duyệt!
+      </p>
+      <div id="embed-history-wrap" class="embed-history-wrap hidden">
+        <div class="wc-box-title">Lịch sử web đã nhúng</div>
+        <div id="embed-history-list" class="embed-history-list"></div>
       </div>
     </div>
 
@@ -1028,9 +1069,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/js/stickers.js?v=11"></script>
-  <script src="/js/call.js?v=11"></script>
-  <script src="/js/activities.js?v=11"></script>
-  <script src="/js/app.js?v=11"></script>
+  <script src="/js/stickers.js?v=12"></script>
+  <script src="/js/call.js?v=12"></script>
+  <script src="/js/activities.js?v=12"></script>
+  <script src="/js/app.js?v=12"></script>
 </body>
 </html>

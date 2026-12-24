@@ -1064,6 +1064,52 @@ async function run() {
     assert.equal(startStreamAck.stream.title, 'Lướt TikTok');
     await streamStateP;
 
+    // 10p-2. Web Embed (Nhúng trang web chung)
+    // Unsafe protocols & non-members must be rejected
+    for (const badUrl of [
+      'javascript:alert(1)',
+      'data:text/html,<h1>x</h1>',
+      'file:///etc/passwd',
+      'http://example.com',
+    ]) {
+      const badEmbed = await new Promise((res) =>
+        s1.emit('embed:set', { conversationId: dmId, url: badUrl }, res)
+      );
+      assert.equal(badEmbed.ok, false, `Expected unsafe URL "${badUrl}" to be rejected`);
+    }
+    const nonMemEmbed = await new Promise((res) =>
+      s3.emit('embed:set', { conversationId: dmId, url: 'https://vi.m.wikipedia.org/wiki/Trang_Ch%C3%ADnh' }, res)
+    );
+    assert.equal(nonMemEmbed.ok, false);
+
+    // Valid https URL broadcasts embed:state
+    const embedP = waitForEvent(s2, 'embed:state', 4000, (e) => e.conversationId === dmId && e.embed?.host === 'vi.m.wikipedia.org');
+    const embedOk = await new Promise((res) =>
+      s1.emit('embed:set', { conversationId: dmId, url: 'https://vi.m.wikipedia.org/wiki/Trang_Ch%C3%ADnh', title: 'Wikipedia VN' }, res)
+    );
+    assert.equal(embedOk.ok, true);
+    await embedP;
+
+    // Raw <iframe> snippet extraction
+    const embedIframeAck = await new Promise((res) =>
+      s2.emit('embed:set', { conversationId: dmId, url: '<iframe src="https://www.desmos.com/calculator" width="800"></iframe>' }, res)
+    );
+    assert.equal(embedIframeAck.ok, true);
+    assert.equal(embedIframeAck.embed.url, 'https://www.desmos.com/calculator');
+    assert.equal(embedIframeAck.embed.history.length, 2);
+
+    // YouTube URL auto-converts to /embed/
+    const embedYtAck = await new Promise((res) =>
+      s1.emit('embed:set', { conversationId: dmId, url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }, res)
+    );
+    assert.equal(embedYtAck.ok, true);
+    assert.equal(embedYtAck.embed.url, 'https://www.youtube.com/embed/dQw4w9WgXcQ');
+    assert.equal(embedYtAck.embed.history.length, 3);
+
+    const embedStopP = waitForEvent(s2, 'embed:state', 4000, (e) => e.conversationId === dmId && e.embed === null);
+    s1.emit('embed:stop', { conversationId: dmId });
+    await embedStopP;
+
     // Non-member rejected
     const badStreamJoin = await new Promise((res) =>
       s3.emit('stream:join', { conversationId: dmId }, res)

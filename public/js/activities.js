@@ -1,6 +1,33 @@
 /* Group 3 Activities Manager: Watch Together, Cờ Caro 15x15, Shared Whiteboard */
 (() => {
   const BOARD_COLORS = ['#1C1917', '#DC4C3E', '#0F766E', '#1D4ED8', '#D97706', '#DB2777', '#16A34A'];
+  const EMBED_PRESETS = [
+    {
+      label: '📖 Wikipedia VN',
+      url: 'https://vi.m.wikipedia.org/wiki/Trang_Ch%C3%ADnh',
+      title: 'Wikipedia Tiếng Việt',
+    },
+    {
+      label: '🌧️ Thời tiết Windy',
+      url: 'https://embed.windy.com/embed2.html?lat=16.0&lon=106.0&zoom=5&level=surface&overlay=rain',
+      title: 'Bản đồ Thời tiết Windy',
+    },
+    {
+      label: '✏️ Excalidraw',
+      url: 'https://excalidraw.com/',
+      title: 'Excalidraw',
+    },
+    {
+      label: '🧮 Desmos',
+      url: 'https://www.desmos.com/calculator',
+      title: 'Máy tính đồ thị Desmos',
+    },
+    {
+      label: '🎨 Photopea',
+      url: 'https://www.photopea.com/',
+      title: 'Photopea',
+    },
+  ];
   const CHESS_PIECE_NAMES_VI = { p: 'Tốt', r: 'Xe', n: 'Mã', b: 'Tượng', q: 'Hậu', k: 'Vua' };
 
   function createChessPieceSvg(type, color, size = 34) {
@@ -108,10 +135,11 @@ const STREAM_ICE_CONFIG = {
       this.showToast = showToast;
       this.onStateChange = onStateChange;
 
-      this.currentTab = 'watch'; // 'stream' | 'watch' | 'caro' | 'chess' | 'games' | 'draw'
+      this.currentTab = 'watch'; // 'stream' | 'embed' | 'watch' | 'caro' | 'chess' | 'games' | 'draw'
       this.gameMode = 'wordchain'; // 'wordchain' | 'quiz'
       this.isOpen = false;
-      this.roomStates = new Map(); // convId -> { watch, caro, chess, boardActive, stream, wordChain, quiz }
+      this.roomStates = new Map(); // convId -> { watch, caro, chess, boardActive, stream, embed, wordChain, quiz }
+      this.currentEmbedUrl = '';
       this.chessSelectedSquare = null;
       this.chessPendingPromo = null;
       this.chessFlipped = false;
@@ -158,6 +186,7 @@ const STREAM_ICE_CONFIG = {
       this.elTabs = document.querySelectorAll('.act-tab');
       this.elViews = {
         stream: document.getElementById('act-view-stream'),
+        embed: document.getElementById('act-view-embed'),
         watch: document.getElementById('act-view-watch'),
         caro: document.getElementById('act-view-caro'),
         chess: document.getElementById('act-view-chess'),
@@ -178,6 +207,21 @@ const STREAM_ICE_CONFIG = {
       this.elStreamStopBtn = document.getElementById('stream-stop-btn');
       this.elStreamVideo = document.getElementById('stream-video');
       this.elStreamEmpty = document.getElementById('stream-empty');
+
+      // Web Embed
+      this.elEmbedInput = document.getElementById('embed-url-input');
+      this.elEmbedPresets = document.getElementById('embed-presets');
+      this.elEmbedLiveBar = document.getElementById('embed-live-bar');
+      this.elEmbedMeta = document.getElementById('embed-meta');
+      this.elEmbedReloadBtn = document.getElementById('embed-reload-btn');
+      this.elEmbedFullscreenBtn = document.getElementById('embed-fullscreen-btn');
+      this.elEmbedOpenTabLink = document.getElementById('embed-open-tab-link');
+      this.elEmbedStopBtn = document.getElementById('embed-stop-btn');
+      this.elEmbedIframe = document.getElementById('embed-iframe');
+      this.elEmbedEmpty = document.getElementById('embed-empty');
+      this.elEmbedStage = document.getElementById('embed-stage');
+      this.elEmbedHistoryWrap = document.getElementById('embed-history-wrap');
+      this.elEmbedHistoryList = document.getElementById('embed-history-list');
 
       this.elWatchInput = document.getElementById('watch-url-input');
       this.elWatchMeta = document.getElementById('watch-meta');
@@ -265,6 +309,47 @@ const STREAM_ICE_CONFIG = {
         tab.addEventListener('click', () => this.openTab(tab.dataset.actTab));
       });
       document.getElementById('activity-min-btn').addEventListener('click', () => this.hidePanel());
+
+      // Web Embed controls
+      EMBED_PRESETS.forEach((preset) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'embed-preset-btn';
+        btn.textContent = preset.label;
+        btn.addEventListener('click', () => this.openWithEmbed(preset.url, preset.title));
+        this.elEmbedPresets.appendChild(btn);
+      });
+      document.getElementById('embed-load-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const convId = this.getActiveConvId();
+        const raw = this.elEmbedInput.value.trim();
+        if (!convId || !raw) return;
+        this.getSocket()?.emit('embed:set', { conversationId: convId, url: raw }, (res) => {
+          if (!res?.ok) {
+            this.showToast(res?.error || 'Đường link không hợp lệ.', true);
+          } else {
+            this.elEmbedInput.value = '';
+          }
+        });
+      });
+      this.elEmbedReloadBtn.addEventListener('click', () => {
+        if (this.currentEmbedUrl) {
+          this.elEmbedIframe.src = this.currentEmbedUrl;
+        }
+      });
+      this.elEmbedFullscreenBtn.addEventListener('click', () => {
+        if (document.fullscreenElement) {
+          document.exitFullscreen?.().catch(() => {});
+        } else {
+          this.elEmbedStage?.requestFullscreen?.().catch(() => {
+            this.elEmbedIframe?.requestFullscreen?.().catch(() => {});
+          });
+        }
+      });
+      this.elEmbedStopBtn.addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (convId) this.getSocket()?.emit('embed:stop', { conversationId: convId });
+      });
 
       // Watch controls
       document.getElementById('watch-load-form').addEventListener('submit', (e) => {
@@ -696,6 +781,7 @@ const STREAM_ICE_CONFIG = {
         chess: summary.chess || null,
         boardActive: Boolean(summary.boardActive),
         stream: summary.stream || null,
+        embed: summary.embed || null,
         wordChain: summary.wordChain || null,
         quiz: summary.quiz || null,
       });
@@ -709,10 +795,22 @@ const STREAM_ICE_CONFIG = {
           chess: null,
           boardActive: false,
           stream: null,
+          embed: null,
           wordChain: null,
           quiz: null,
         }
       );
+    }
+
+    openWithEmbed(url, title = '') {
+      const convId = this.getActiveConvId();
+      if (!convId || !url) return;
+      this.openTab('embed');
+      this.getSocket()?.emit('embed:set', { conversationId: convId, url, title }, (res) => {
+        if (!res?.ok) {
+          this.showToast(res?.error || 'Đường link không hợp lệ.', true);
+        }
+      });
     }
 
     openWithVideo(url) {
@@ -859,10 +957,12 @@ const STREAM_ICE_CONFIG = {
           chess: res.chess || null,
           boardActive: Boolean(res.board?.active),
           stream: res.stream || null,
+          embed: res.embed || null,
           wordChain: res.wordChain || null,
           quiz: res.quiz || null,
         });
         if (tab === 'stream') this.renderStreamView(res.stream);
+        if (tab === 'embed') this.renderEmbedView(res.embed);
         if (tab === 'watch') this.applyWatchState(res.watch);
         if (tab === 'caro') this.renderCaro(res.caro);
         if (tab === 'chess') this.renderChess(res.chess);
@@ -899,6 +999,57 @@ const STREAM_ICE_CONFIG = {
         this.openTab(this.currentTab);
       } else {
         this.destroyWatchPlayer();
+      }
+    }
+
+    // ---------- Web Embed (Nhúng trang web chung) ----------
+    handleEmbedState({ conversationId, embed }) {
+      const cid = Number(conversationId);
+      const cur = this.getSummary(cid);
+      cur.embed = embed || null;
+      this.roomStates.set(cid, cur);
+      if (cid === this.getActiveConvId() && this.isOpen && this.currentTab === 'embed') {
+        this.renderEmbedView(embed);
+      }
+      this.onStateChange?.();
+    }
+
+    renderEmbedView(embed) {
+      if (!embed || !embed.url) {
+        this.elEmbedLiveBar.classList.add('hidden');
+        this.elEmbedIframe.classList.add('hidden');
+        this.elEmbedEmpty.classList.remove('hidden');
+        if (this.currentEmbedUrl) {
+          this.currentEmbedUrl = '';
+          this.elEmbedIframe.removeAttribute('src');
+        }
+        this.elEmbedHistoryWrap.classList.add('hidden');
+        this.elEmbedHistoryList.innerHTML = '';
+        return;
+      }
+
+      this.elEmbedLiveBar.classList.remove('hidden');
+      this.elEmbedMeta.textContent = `${embed.title || embed.host} · mở bởi ${embed.updatedBy?.displayName || 'Thành viên'}`;
+      this.elEmbedOpenTabLink.href = embed.url;
+      this.elEmbedEmpty.classList.add('hidden');
+      this.elEmbedIframe.classList.remove('hidden');
+
+      if (this.currentEmbedUrl !== embed.url) {
+        this.currentEmbedUrl = embed.url;
+        this.elEmbedIframe.src = embed.url;
+      }
+
+      const history = Array.isArray(embed.history) ? embed.history : [];
+      this.elEmbedHistoryWrap.classList.toggle('hidden', history.length === 0);
+      this.elEmbedHistoryList.innerHTML = '';
+      for (const item of history) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = `embed-history-chip${item.url === embed.url ? ' active' : ''}`;
+        chip.textContent = item.title || item.host;
+        chip.title = item.url;
+        chip.addEventListener('click', () => this.openWithEmbed(item.url, item.title));
+        this.elEmbedHistoryList.appendChild(chip);
       }
     }
 

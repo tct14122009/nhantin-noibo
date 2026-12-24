@@ -4,6 +4,60 @@ const { hasVietnameseWord, countNextWords, pickValidStarter, getDictStats } = re
 
 const CARO_SIZE = 15;
 const MAX_BOARD_STROKES = 3000;
+const MAX_EMBED_HISTORY = 8;
+
+function parseEmbedUrl(input) {
+  let raw = String(input || '').trim();
+  if (!raw) return null;
+
+  if (/<iframe/i.test(raw)) {
+    const match = raw.match(/<iframe\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+    if (!match) return null;
+    raw = (match[1] || match[2] || match[3] || '').trim();
+  }
+
+  raw = raw.replace(/&amp;/g, '&').trim();
+  if (!raw) return null;
+
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
+    if (/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:[/:?#]|$)/.test(raw)) {
+      raw = `https://${raw}`;
+    } else {
+      return null;
+    }
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+
+  const isLocalHttp =
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+  if (parsed.protocol !== 'https:' && !isLocalHttp) return null;
+
+  let finalUrl = parsed.toString();
+  const ytId = parseYouTubeId(finalUrl);
+  if (ytId) {
+    finalUrl = `https://www.youtube.com/embed/${ytId}`;
+  }
+  if (finalUrl.length > 2048) return null;
+
+  let finalParsed;
+  try {
+    finalParsed = new URL(finalUrl);
+  } catch {
+    return null;
+  }
+
+  return {
+    url: finalUrl,
+    host: finalParsed.hostname.replace(/^www\./, ''),
+  };
+}
 const MAX_WATCH_QUEUE = 40;
 const ALLOWED_LOOP_MODES = new Set(['off', 'queue', 'one']);
 const ALLOWED_WC_TURNS = new Set([15, 20, 30]);
@@ -91,6 +145,7 @@ class ActivityManager {
     this.chessGames = new Map(); // convId -> chess game state
     this.boards = new Map();     // convId -> { active, strokes, updatedBy }
     this.liveStreams = new Map(); // convId -> { conversationId, hostSocketId, hostUser, title, startedAt, viewers: Map<socketId, user> }
+    this.webEmbeds = new Map();  // convId -> { url, host, title, updatedAt, updatedBy, history }
     this.wordChains = new Map(); // convId -> word chain state
     this.wordChainTimers = new Map(); // convId -> Timeout
     this.quizzes = new Map();    // convId -> quiz state
@@ -1310,6 +1365,56 @@ class ActivityManager {
     };
   }
 
+  // ---------- Web Embed (Nhúng trang web chung) ----------
+  setWebEmbed(conversationId, rawInput, user, title = '') {
+    const convId = Number(conversationId);
+    const parsed = parseEmbedUrl(rawInput);
+    if (!parsed) {
+      return {
+        ok: false,
+        error: 'Đường link không hợp lệ (chỉ hỗ trợ link https:// hoặc mã nhúng <iframe>).',
+      };
+    }
+
+    const existing = this.webEmbeds.get(convId);
+    const cleanTitle = String(title || '').trim().slice(0, 80) || parsed.host;
+    const picked = pickUser(user);
+    const nowIso = new Date().toISOString();
+
+    const prevHistory = Array.isArray(existing?.history) ? existing.history : [];
+    const nextHistory = [
+      { url: parsed.url, host: parsed.host, title: cleanTitle, addedBy: picked, at: nowIso },
+      ...prevHistory.filter((item) => item.url !== parsed.url),
+    ].slice(0, MAX_EMBED_HISTORY);
+
+    this.webEmbeds.set(convId, {
+      url: parsed.url,
+      host: parsed.host,
+      title: cleanTitle,
+      updatedAt: nowIso,
+      updatedBy: picked,
+      history: nextHistory,
+    });
+    return { ok: true, embed: this.getWebEmbedState(convId) };
+  }
+
+  stopWebEmbed(conversationId) {
+    this.webEmbeds.delete(Number(conversationId));
+  }
+
+  getWebEmbedState(conversationId) {
+    const e = this.webEmbeds.get(Number(conversationId));
+    if (!e) return null;
+    return {
+      url: e.url,
+      host: e.host,
+      title: e.title,
+      updatedAt: e.updatedAt,
+      updatedBy: e.updatedBy,
+      history: Array.isArray(e.history) ? e.history.map((item) => ({ ...item })) : [],
+    };
+  }
+
   getRoomActivities(conversationId) {
     const convId = Number(conversationId);
     return {
@@ -1318,10 +1423,17 @@ class ActivityManager {
       chess: this.getChessState(convId),
       boardActive: Boolean(this.boards.get(convId)?.active),
       stream: this.getStreamSummary(convId),
+      embed: this.getWebEmbedState(convId),
       wordChain: this.getWordChainState(convId),
       quiz: this.getQuizState(convId),
     };
   }
 }
 
-module.exports = { ActivityManager, parseYouTubeId, CARO_SIZE, normalizeVietnameseWord };
+module.exports = {
+  ActivityManager,
+  parseYouTubeId,
+  parseEmbedUrl,
+  CARO_SIZE,
+  normalizeVietnameseWord,
+};

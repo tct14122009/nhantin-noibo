@@ -726,6 +726,7 @@
     });
 
     // Group 3 Activity events
+    socket.on('embed:state', (payload) => activityManager?.handleEmbedState(payload));
     socket.on('watch:state', (payload) => activityManager?.handleWatchState(payload));
     socket.on('caro:state', (payload) => activityManager?.handleCaroState(payload));
     socket.on('chess:state', (payload) => activityManager?.handleChessState(payload));
@@ -1045,6 +1046,9 @@
         tab: 'stream',
         label: `🖥️ ${sum.stream.hostUser?.displayName || 'Bạn'} đang chiếu màn hình (${sum.stream.viewerCount || 0} xem)`,
       });
+    }
+    if (sum.embed) {
+      active.push({ tab: 'embed', label: `🌐 Nhúng web (${sum.embed.host})` });
     }
     if (sum.watch) {
       const qLen = sum.watch.queue?.length || 0;
@@ -2761,6 +2765,17 @@
         openA.target = '_blank';
         openA.rel = 'noopener noreferrer';
         openA.textContent = 'Mở link';
+        acts.appendChild(openA);
+        if (String(l.url || '').startsWith('https://')) {
+          const embedBtn = document.createElement('button');
+          embedBtn.type = 'button';
+          embedBtn.className = 'btn btn-outline btn-sm';
+          embedBtn.textContent = '🌐 Nhúng';
+          embedBtn.addEventListener('click', () => {
+            activityManager?.openWithEmbed(l.url, l.host);
+          });
+          acts.appendChild(embedBtn);
+        }
         const jumpBtn = document.createElement('button');
         jumpBtn.type = 'button';
         jumpBtn.className = 'btn btn-outline btn-sm';
@@ -2770,7 +2785,6 @@
           if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
           else showToast('Tin nhắn này ở trang cũ hơn — hãy bấm "Xem tin nhắn cũ hơn".');
         });
-        acts.appendChild(openA);
         acts.appendChild(jumpBtn);
         card.appendChild(host);
         card.appendChild(urlTxt);

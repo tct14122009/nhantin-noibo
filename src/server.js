@@ -1816,6 +1816,7 @@ function attachSocketIO(server) {
         chess: activityManager.getChessState(convId),
         board: activityManager.getBoardState(convId),
         stream: activityManager.getStreamSummary(convId),
+        embed: activityManager.getWebEmbedState(convId),
         wordChain: activityManager.getWordChainState(convId),
         quiz: activityManager.getQuizState(convId),
       });
@@ -2488,6 +2489,41 @@ function attachSocketIO(server) {
       if (!convId) return;
       const res = activityManager.leaveStream(convId, socket.id);
       if (res.removed) await emitStreamLeaveResult(res);
+    });
+
+    // ----- Web Embed (Nhúng trang web chung) -----
+    socket.on('embed:set', async (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !(await isConversationMember(convId, userId))) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const freshUser = sanitizeUser(await getUserById(userId));
+        const res = activityManager.setWebEmbed(convId, payload?.url, freshUser, payload?.title);
+        if (!res.ok) return cb?.(res);
+
+        const sysMsg = await createSystemMessage(
+          convId,
+          userId,
+          `🌐 ${freshUser.displayName} đã nhúng trang web: ${res.embed.title}`,
+          'system'
+        );
+        io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        io.to(`conv:${convId}`).emit('embed:state', { conversationId: convId, embed: res.embed });
+        await emitConversationUpdate(convId, 'conversation:updated');
+        cb?.(res);
+      } catch (err) {
+        console.error('embed:set error:', err);
+        cb?.({ ok: false, error: 'Không thể nhúng trang web này.' });
+      }
+    });
+
+    socket.on('embed:stop', async (payload) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !(await isConversationMember(convId, userId))) return;
+      activityManager.stopWebEmbed(convId);
+      io.to(`conv:${convId}`).emit('embed:state', { conversationId: convId, embed: null });
+      await emitConversationUpdate(convId, 'conversation:updated');
     });
 
     // ----- Floating Sticker Toss -----
