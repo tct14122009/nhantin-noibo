@@ -21,8 +21,11 @@
   - **Cảnh báo phím chụp/lưu/in màn hình**: tự gửi thông báo vào phòng chat khi phát hiện phím tắt chụp màn hình (`PrintScreen`, `Cmd+Shift+3/4/5`, `Win+Shift+S`), lưu (`Ctrl+S`) hoặc in trang (`Ctrl+P`) *(phạm vi hỗ trợ trên trình duyệt máy tính — không bắt được nút cứng điện thoại hoặc phần mềm quay màn hình ngoài)*.
 - **Giải trí cùng hội bạn**
   - **Chiếu trình duyệt / Màn hình (Go Live kiểu Discord)**: chia sẻ 1 tab Chrome/Edge (kèm âm thanh tab) hoặc toàn màn hình trực tiếp qua WebRTC cho cả phòng cùng xem mọi trang web (TikTok, phim, đọc báo, Shopee...) mà không cần bật mic/camera.
-  - **Xem YouTube chung (Watch Together)**: dán link YouTube, cả phòng cùng xem đồng bộ (phát/tạm dừng/tua).
+  - **Xem & Nghe nhạc chung (Playlist hàng đợi)**: dán link YouTube để xem/nghe đồng bộ (phát/tạm dừng/tua), **thêm nhiều bài vào hàng đợi phát nối tiếp**, chuyển bài tiếp, xóa bài và đổi chế độ lặp (Tắt / Lặp hàng đợi / Lặp 1 bài).
   - **Cờ Caro 15×15**: mời bạn đấu trực tiếp trong phòng chat, tự nhận diện 5 quân thắng và đếm điểm.
+  - **Nối Từ & Đố Vui Nhanh**:
+    - **Nối Từ**: nối cụm 2 tiếng tiếng Việt có đếm ngược (15s/20s/30s), tự kiểm tra từ trùng/sai tiếng, có chế độ tập luyện 1 người, cộng điểm thưởng cho người giữ từ cuối.
+    - **Đố Vui Nhanh**: 48 câu hỏi trắc nghiệm 4 chủ đề (*Việt Nam & Đời sống*, *Khoa học & Vũ trụ*, *Đố mẹo & Giải trí*, *Công nghệ & Game*), chấm điểm theo tốc độ và bảng vàng cuối ván.
   - **Bảng vẽ chung**: vẽ tự do theo thời gian thực (hỗ trợ chuột & cảm ứng), tẩy/đổi màu/cỡ nét và gửi thẳng bức vẽ vào chat.
 - **Gọi thoại / Video / Chia sẻ màn hình (WebRTC)**
   - Gọi trực tiếp 1-1 hoặc gọi nhóm nhiều người ngay trong phòng chat.

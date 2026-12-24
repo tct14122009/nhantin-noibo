@@ -68,15 +68,21 @@ const STREAM_ICE_CONFIG = {
       this.showToast = showToast;
       this.onStateChange = onStateChange;
 
-      this.currentTab = 'watch'; // 'watch' | 'caro' | 'draw'
+      this.currentTab = 'watch'; // 'stream' | 'watch' | 'caro' | 'games' | 'draw'
+      this.gameMode = 'wordchain'; // 'wordchain' | 'quiz'
       this.isOpen = false;
-      this.roomStates = new Map(); // convId -> { watch, caro, boardActive }
+      this.roomStates = new Map(); // convId -> { watch, caro, boardActive, stream, wordChain, quiz }
+      this.serverOffsetMs = 0; // serverNowMs - Date.now()
+      this.gameTicker = null;
+      this.myQuizSelectedOption = null;
+      this.lastQuizQuestionId = null;
 
       // Watch Together
       this.ytPlayer = null;
       this.ytVideoId = null;
       this.isRemoteSyncing = false;
       this.watchConvId = null;
+      this.lastWatchEndedVideoId = null;
 
       // Whiteboard
       this.canvas = null;
@@ -110,6 +116,7 @@ const STREAM_ICE_CONFIG = {
         stream: document.getElementById('act-view-stream'),
         watch: document.getElementById('act-view-watch'),
         caro: document.getElementById('act-view-caro'),
+        games: document.getElementById('act-view-games'),
         draw: document.getElementById('act-view-draw'),
       };
 
@@ -130,6 +137,60 @@ const STREAM_ICE_CONFIG = {
       this.elWatchInput = document.getElementById('watch-url-input');
       this.elWatchMeta = document.getElementById('watch-meta');
       this.elWatchHost = document.getElementById('watch-player-host');
+      this.elWatchQueueAddBtn = document.getElementById('watch-queue-add-btn');
+      this.elWatchNextBtn = document.getElementById('watch-next-btn');
+      this.elWatchLoopBtn = document.getElementById('watch-loop-btn');
+      this.elWatchStopBtn = document.getElementById('watch-stop-btn');
+      this.elWatchQueueCount = document.getElementById('watch-queue-count');
+      this.elWatchQueueClearBtn = document.getElementById('watch-queue-clear-btn');
+      this.elWatchQueueList = document.getElementById('watch-queue-list');
+
+      // Games (Word Chain & Quick Quiz)
+      this.elGameModeTabs = document.querySelectorAll('.game-mode-tab');
+      this.elSubviewWc = document.getElementById('subview-wordchain');
+      this.elSubviewQuiz = document.getElementById('subview-quiz');
+
+      this.elWcSetupForm = document.getElementById('wc-setup-form');
+      this.elWcTurnSelect = document.getElementById('wc-turn-select');
+      this.elWcStartWord = document.getElementById('wc-start-word');
+      this.elWcSoloCb = document.getElementById('wc-solo-cb');
+      this.elWcSetupError = document.getElementById('wc-setup-error');
+      this.elWcActiveArea = document.getElementById('wc-active-area');
+      this.elWcRoundBadge = document.getElementById('wc-round-badge');
+      this.elWcTimerBadge = document.getElementById('wc-timer-badge');
+      this.elWcTimerBar = document.getElementById('wc-timer-bar');
+      this.elWcRerollBtn = document.getElementById('wc-reroll-btn');
+      this.elWcCurrentWord = document.getElementById('wc-current-word');
+      this.elWcNextHint = document.getElementById('wc-next-hint');
+      this.elWcTargetSyllable = document.getElementById('wc-target-syllable');
+      this.elWcFinishedBanner = document.getElementById('wc-finished-banner');
+      this.elWcSubmitForm = document.getElementById('wc-submit-form');
+      this.elWcInput = document.getElementById('wc-input');
+      this.elWcSubmitError = document.getElementById('wc-submit-error');
+      this.elWcNewRow = document.getElementById('wc-new-row');
+      this.elWcHistory = document.getElementById('wc-history');
+      this.elWcLeaderboard = document.getElementById('wc-leaderboard');
+
+      this.elQuizSetupForm = document.getElementById('quiz-setup-form');
+      this.elQuizCatSelect = document.getElementById('quiz-category-select');
+      this.elQuizCountSelect = document.getElementById('quiz-count-select');
+      this.elQuizTurnSelect = document.getElementById('quiz-turn-select');
+      this.elQuizSetupError = document.getElementById('quiz-setup-error');
+      this.elQuizActiveArea = document.getElementById('quiz-active-area');
+      this.elQuizProgressBadge = document.getElementById('quiz-progress-badge');
+      this.elQuizCatBadge = document.getElementById('quiz-cat-badge');
+      this.elQuizTimerBadge = document.getElementById('quiz-timer-badge');
+      this.elQuizTimerBar = document.getElementById('quiz-timer-bar');
+      this.elQuizNextBtn = document.getElementById('quiz-next-btn');
+      this.elQuizQuestionCard = document.getElementById('quiz-question-card');
+      this.elQuizQuestionText = document.getElementById('quiz-question-text');
+      this.elQuizOptionsGrid = document.getElementById('quiz-options-grid');
+      this.elQuizAnsweredMeta = document.getElementById('quiz-answered-meta');
+      this.elQuizExplanation = document.getElementById('quiz-explanation');
+      this.elQuizFinishedCard = document.getElementById('quiz-finished-card');
+      this.elQuizPodium = document.getElementById('quiz-podium');
+      this.elQuizLiveBoardBox = document.getElementById('quiz-live-board-box');
+      this.elQuizLeaderboard = document.getElementById('quiz-leaderboard');
 
       this.elCaroStatus = document.getElementById('caro-status');
       this.elCaroPlayers = document.getElementById('caro-players');
@@ -160,10 +221,167 @@ const STREAM_ICE_CONFIG = {
           }
         });
       });
-      document.getElementById('watch-stop-btn').addEventListener('click', () => {
+      this.elWatchQueueAddBtn.addEventListener('click', () => {
+        const url = this.elWatchInput.value.trim();
+        if (!url) {
+          this.showToast('Hãy dán link YouTube trước khi thêm vào hàng đợi.', true);
+          this.elWatchInput.focus();
+          return;
+        }
+        this.addVideoToQueue(url, () => {
+          this.elWatchInput.value = '';
+        });
+      });
+      this.elWatchNextBtn.addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (!convId) return;
+        this.getSocket()?.emit('watch:next', { conversationId: convId, fromEnded: false }, (res) => {
+          if (res && !res.ok && res.error) this.showToast(res.error, true);
+        });
+      });
+      this.elWatchLoopBtn.addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (!convId) return;
+        const cur = this.getSummary(convId).watch?.loopMode || 'off';
+        const nextMode = cur === 'off' ? 'queue' : cur === 'queue' ? 'one' : 'off';
+        this.getSocket()?.emit('watch:loop', { conversationId: convId, loopMode: nextMode }, (res) => {
+          if (res && !res.ok && res.error) this.showToast(res.error, true);
+        });
+      });
+      this.elWatchQueueClearBtn.addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (!convId) return;
+        this.getSocket()?.emit('watch:queue-clear', { conversationId: convId });
+      });
+      this.elWatchStopBtn.addEventListener('click', () => {
         const convId = this.getActiveConvId();
         if (!convId) return;
         this.getSocket()?.emit('watch:stop', { conversationId: convId });
+      });
+
+      // Game Mode Switcher (Word Chain / Quick Quiz)
+      this.elGameModeTabs.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.setGameMode(btn.dataset.gameMode);
+        });
+      });
+
+      // Word Chain Controls
+      this.elWcSetupForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const convId = this.getActiveConvId();
+        if (!convId) return;
+        this.elWcSetupError.classList.add('hidden');
+        this.getSocket()?.emit(
+          'wordchain:start',
+          {
+            conversationId: convId,
+            turnSeconds: Number(this.elWcTurnSelect.value) || 20,
+            startWord: this.elWcStartWord.value.trim(),
+            soloPractice: this.elWcSoloCb.checked,
+          },
+          (res) => {
+            if (!res?.ok) {
+              this.elWcSetupError.textContent = res?.error || 'Không thể bắt đầu ván Nối Từ.';
+              this.elWcSetupError.classList.remove('hidden');
+            } else {
+              this.elWcStartWord.value = '';
+              this.elWcSubmitError.classList.add('hidden');
+              setTimeout(() => this.elWcInput.focus(), 60);
+            }
+          }
+        );
+      });
+      this.elWcRerollBtn.addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (!convId) return;
+        this.getSocket()?.emit('wordchain:reroll', { conversationId: convId }, (res) => {
+          if (res && !res.ok && res.error) this.showToast(res.error, true);
+        });
+      });
+      document.getElementById('wc-close-btn').addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (convId) this.getSocket()?.emit('wordchain:close', { conversationId: convId });
+      });
+      document.getElementById('wc-restart-btn').addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (!convId) return;
+        this.getSocket()?.emit(
+          'wordchain:start',
+          {
+            conversationId: convId,
+            turnSeconds: Number(this.elWcTurnSelect.value) || 20,
+            soloPractice: this.elWcSoloCb.checked,
+          },
+          (res) => {
+            if (res?.ok) {
+              this.elWcSubmitError.classList.add('hidden');
+              setTimeout(() => this.elWcInput.focus(), 60);
+            }
+          }
+        );
+      });
+      this.elWcSubmitForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const convId = this.getActiveConvId();
+        const word = this.elWcInput.value.trim();
+        if (!convId || !word) return;
+        this.elWcSubmitError.classList.add('hidden');
+        this.getSocket()?.emit('wordchain:submit', { conversationId: convId, word }, (res) => {
+          if (!res?.ok) {
+            this.elWcSubmitError.textContent = res?.error || 'Từ chưa hợp lệ.';
+            this.elWcSubmitError.classList.remove('hidden');
+          } else {
+            this.elWcInput.value = '';
+            this.elWcInput.focus();
+          }
+        });
+      });
+
+      // Quick Quiz Controls
+      this.elQuizSetupForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const convId = this.getActiveConvId();
+        if (!convId) return;
+        this.elQuizSetupError.classList.add('hidden');
+        this.myQuizSelectedOption = null;
+        this.getSocket()?.emit(
+          'quiz:start',
+          {
+            conversationId: convId,
+            category: this.elQuizCatSelect.value || 'all',
+            totalQuestions: Number(this.elQuizCountSelect.value) || 5,
+            questionSeconds: Number(this.elQuizTurnSelect.value) || 15,
+          },
+          (res) => {
+            if (!res?.ok) {
+              this.elQuizSetupError.textContent = res?.error || 'Không thể bắt đầu Đố Vui.';
+              this.elQuizSetupError.classList.remove('hidden');
+            }
+          }
+        );
+      });
+      this.elQuizNextBtn.addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (!convId) return;
+        this.getSocket()?.emit('quiz:next', { conversationId: convId }, (res) => {
+          if (res && !res.ok && res.error) this.showToast(res.error, true);
+        });
+      });
+      document.getElementById('quiz-close-btn').addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (convId) this.getSocket()?.emit('quiz:close', { conversationId: convId });
+      });
+      document.getElementById('quiz-restart-btn').addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (!convId) return;
+        this.myQuizSelectedOption = null;
+        this.getSocket()?.emit('quiz:start', {
+          conversationId: convId,
+          category: this.elQuizCatSelect.value || 'all',
+          totalQuestions: Number(this.elQuizCountSelect.value) || 5,
+          questionSeconds: Number(this.elQuizTurnSelect.value) || 15,
+        });
       });
 
       // Caro controls
@@ -358,6 +576,8 @@ const STREAM_ICE_CONFIG = {
         caro: summary.caro || null,
         boardActive: Boolean(summary.boardActive),
         stream: summary.stream || null,
+        wordChain: summary.wordChain || null,
+        quiz: summary.quiz || null,
       });
     }
 
@@ -368,6 +588,8 @@ const STREAM_ICE_CONFIG = {
           caro: null,
           boardActive: false,
           stream: null,
+          wordChain: null,
+          quiz: null,
         }
       );
     }
@@ -381,7 +603,114 @@ const STREAM_ICE_CONFIG = {
       });
     }
 
-    openTab(tab = 'watch') {
+    addVideoToQueue(url, onSuccess) {
+      const convId = this.getActiveConvId();
+      if (!convId || !url) return;
+      this.getSocket()?.emit('watch:queue-add', { conversationId: convId, url }, (res) => {
+        if (!res?.ok) {
+          this.showToast(res?.error || 'Link YouTube không hợp lệ.', true);
+          return;
+        }
+        onSuccess?.(res);
+        if (res.autoStarted) {
+          this.showToast(`🎵 Đang phát: ${res.watch?.title || 'Video YouTube'}`);
+          if (!this.isOpen) this.openTab('watch');
+        } else {
+          this.showToast(`➕ Đã thêm vào hàng đợi: ${res.item?.title || 'Video YouTube'}`);
+        }
+      });
+    }
+
+    openGameMode(mode = 'wordchain') {
+      this.gameMode = mode === 'quiz' ? 'quiz' : 'wordchain';
+      this.openTab('games', { keepGameMode: true });
+    }
+
+    setGameMode(mode) {
+      this.gameMode = mode === 'quiz' ? 'quiz' : 'wordchain';
+      this.elGameModeTabs.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.gameMode === this.gameMode);
+      });
+      this.elSubviewWc.classList.toggle('hidden', this.gameMode !== 'wordchain');
+      this.elSubviewQuiz.classList.toggle('hidden', this.gameMode !== 'quiz');
+      const convId = this.getActiveConvId();
+      if (convId) {
+        const sum = this.getSummary(convId);
+        if (this.gameMode === 'wordchain') this.renderWordChain(sum.wordChain);
+        else this.renderQuiz(sum.quiz);
+      }
+      this.updateGameTimerBars();
+    }
+
+    startGameTicker() {
+      if (this.gameTicker) return;
+      this.gameTicker = setInterval(() => this.updateGameTimerBars(), 200);
+    }
+
+    stopGameTicker() {
+      if (this.gameTicker) {
+        clearInterval(this.gameTicker);
+        this.gameTicker = null;
+      }
+    }
+
+    syncServerClock(serverNowMs) {
+      if (Number.isFinite(Number(serverNowMs)) && Number(serverNowMs) > 0) {
+        this.serverOffsetMs = Number(serverNowMs) - Date.now();
+      }
+    }
+
+    updateGameTimerBars() {
+      if (!this.isOpen || this.currentTab !== 'games') return;
+      const convId = this.getActiveConvId();
+      if (!convId) return;
+      const sum = this.getSummary(convId);
+      const nowServer = Date.now() + this.serverOffsetMs;
+
+      if (this.gameMode === 'wordchain' && sum.wordChain) {
+        const wc = sum.wordChain;
+        if (wc.status === 'playing' && wc.deadlineMs) {
+          const remainMs = Math.max(0, wc.deadlineMs - nowServer);
+          const totalMs = Math.max(1000, (wc.turnSeconds || 20) * 1000);
+          const ratio = Math.min(1, remainMs / totalMs);
+          const secs = Math.ceil(remainMs / 1000);
+          this.elWcTimerBadge.textContent = `${secs}s`;
+          this.elWcTimerBadge.classList.toggle('urgent', secs <= 5);
+          this.elWcTimerBar.style.width = `${Math.round(ratio * 100)}%`;
+          this.elWcTimerBar.classList.toggle('urgent', secs <= 5);
+        } else {
+          this.elWcTimerBadge.textContent = '0s';
+          this.elWcTimerBadge.classList.remove('urgent');
+          this.elWcTimerBar.style.width = '0%';
+          this.elWcTimerBar.classList.remove('urgent');
+        }
+      }
+
+      if (this.gameMode === 'quiz' && sum.quiz) {
+        const qz = sum.quiz;
+        if (qz.status === 'question' || qz.status === 'reveal') {
+          const remainMs = Math.max(0, (qz.deadlineMs || 0) - nowServer);
+          const totalMs = Math.max(
+            1000,
+            (qz.status === 'question' ? qz.questionSeconds : qz.revealSeconds || 4.5) * 1000
+          );
+          const ratio = Math.min(1, remainMs / totalMs);
+          const secs = Math.ceil(remainMs / 1000);
+          this.elQuizTimerBadge.textContent = qz.status === 'reveal' ? `Tiếp ${secs}s` : `${secs}s`;
+          const urgent = qz.status === 'question' && secs <= 4;
+          this.elQuizTimerBadge.classList.toggle('urgent', urgent);
+          this.elQuizTimerBar.style.width = `${Math.round(ratio * 100)}%`;
+          this.elQuizTimerBar.classList.toggle('urgent', urgent);
+        } else {
+          this.elQuizTimerBadge.textContent = 'Xong';
+          this.elQuizTimerBadge.classList.remove('urgent');
+          this.elQuizTimerBar.style.width = '0%';
+          this.elQuizTimerBar.classList.remove('urgent');
+        }
+      }
+    }
+
+    openTab(tab = 'watch', { keepGameMode = false } = {}) {
       const convId = this.getActiveConvId();
       if (!convId) {
         this.showToast('Hãy chọn một cuộc trò chuyện trước.', true);
@@ -398,6 +727,9 @@ const STREAM_ICE_CONFIG = {
         el.classList.toggle('hidden', key !== tab);
       });
 
+      if (tab === 'games') this.startGameTicker();
+      else this.stopGameTicker();
+
       this.getSocket()?.emit('activity:get', { conversationId: convId }, (res) => {
         if (!res?.ok) return;
         this.roomStates.set(convId, {
@@ -405,10 +737,22 @@ const STREAM_ICE_CONFIG = {
           caro: res.caro || null,
           boardActive: Boolean(res.board?.active),
           stream: res.stream || null,
+          wordChain: res.wordChain || null,
+          quiz: res.quiz || null,
         });
         if (tab === 'stream') this.renderStreamView(res.stream);
         if (tab === 'watch') this.applyWatchState(res.watch);
         if (tab === 'caro') this.renderCaro(res.caro);
+        if (tab === 'games') {
+          if (!keepGameMode) {
+            if (res.quiz && res.quiz.status !== 'finished') this.gameMode = 'quiz';
+            else if (res.wordChain && res.wordChain.status === 'playing') this.gameMode = 'wordchain';
+          }
+          this.setGameMode(this.gameMode);
+          this.renderWordChain(res.wordChain);
+          this.renderQuiz(res.quiz);
+          this.updateGameTimerBars();
+        }
         if (tab === 'draw') {
           this.cachedStrokes = res.board?.strokes || [];
           this.clearCanvasSurface();
@@ -423,6 +767,7 @@ const STREAM_ICE_CONFIG = {
 
     hidePanel() {
       this.isOpen = false;
+      this.stopGameTicker();
       this.elPanel.classList.add('hidden');
     }
 
@@ -453,6 +798,32 @@ const STREAM_ICE_CONFIG = {
       this.roomStates.set(cid, cur);
       if (cid === this.getActiveConvId() && this.isOpen && this.currentTab === 'caro') {
         this.renderCaro(game);
+      }
+      this.onStateChange?.();
+    }
+
+    handleWordChainState({ conversationId, game }) {
+      const cid = Number(conversationId);
+      const cur = this.getSummary(cid);
+      cur.wordChain = game || null;
+      this.roomStates.set(cid, cur);
+      if (game?.serverNowMs) this.syncServerClock(game.serverNowMs);
+      if (cid === this.getActiveConvId() && this.isOpen && this.currentTab === 'games') {
+        this.renderWordChain(game);
+        this.updateGameTimerBars();
+      }
+      this.onStateChange?.();
+    }
+
+    handleQuizState({ conversationId, game }) {
+      const cid = Number(conversationId);
+      const cur = this.getSummary(cid);
+      cur.quiz = game || null;
+      this.roomStates.set(cid, cur);
+      if (game?.serverNowMs) this.syncServerClock(game.serverNowMs);
+      if (cid === this.getActiveConvId() && this.isOpen && this.currentTab === 'games') {
+        this.renderQuiz(game);
+        this.updateGameTimerBars();
       }
       this.onStateChange?.();
     }
@@ -878,7 +1249,7 @@ const STREAM_ICE_CONFIG = {
       }
     }
 
-    // ---------- Watch Together Player ----------
+    // ---------- Watch Together Player & Playlist Queue ----------
     destroyWatchPlayer() {
       if (this.ytPlayer && typeof this.ytPlayer.destroy === 'function') {
         try { this.ytPlayer.destroy(); } catch { /* ignore */ }
@@ -886,8 +1257,86 @@ const STREAM_ICE_CONFIG = {
       this.ytPlayer = null;
       this.ytVideoId = null;
       this.watchConvId = null;
-      this.elWatchHost.innerHTML = '<div class="watch-empty">Dán link YouTube phía trên để cả nhóm cùng xem đồng bộ!</div>';
+      this.lastWatchEndedVideoId = null;
+      this.elWatchHost.innerHTML =
+        '<div class="watch-empty">Dán link YouTube phía trên để cả nhóm cùng xem &amp; nghe nhạc đồng bộ!</div>';
       this.elWatchMeta.textContent = '';
+      this.renderWatchQueue(null);
+    }
+
+    renderWatchQueue(watch) {
+      const loopMode = watch?.loopMode || 'off';
+      const loopLabel = loopMode === 'queue' ? '🔁 Lặp hàng đợi' : loopMode === 'one' ? '🔂 Lặp 1 bài' : '🔁 Tắt';
+      this.elWatchLoopBtn.textContent = loopLabel;
+      this.elWatchLoopBtn.classList.toggle('is-active', loopMode !== 'off');
+      this.elWatchLoopBtn.disabled = !watch;
+      this.elWatchNextBtn.disabled = !watch || ((watch.queue?.length || 0) === 0 && loopMode !== 'queue');
+      this.elWatchStopBtn.disabled = !watch;
+
+      const queue = Array.isArray(watch?.queue) ? watch.queue : [];
+      this.elWatchQueueCount.textContent = `(${queue.length})`;
+      this.elWatchQueueClearBtn.classList.toggle('hidden', queue.length === 0);
+      this.elWatchQueueList.innerHTML = '';
+
+      if (queue.length === 0) {
+        this.elWatchQueueList.innerHTML =
+          '<div class="watch-queue-empty">Chưa có bài chờ. Dán link rồi bấm <strong>+ Hàng đợi</strong> để nghe nối tiếp nhau!</div>';
+        return;
+      }
+
+      const convId = this.getActiveConvId();
+      queue.forEach((item, idx) => {
+        const row = document.createElement('div');
+        row.className = 'watch-queue-item';
+
+        const num = document.createElement('span');
+        num.className = 'watch-queue-idx';
+        num.textContent = String(idx + 1);
+
+        const thumb = document.createElement('img');
+        thumb.className = 'watch-queue-thumb';
+        thumb.src = `https://img.youtube.com/vi/${encodeURIComponent(item.videoId)}/default.jpg`;
+        thumb.alt = '';
+        thumb.loading = 'lazy';
+
+        const info = document.createElement('div');
+        info.className = 'watch-queue-info';
+        const title = document.createElement('div');
+        title.className = 'watch-queue-title';
+        title.textContent = item.title || `YouTube · ${item.videoId}`;
+        const meta = document.createElement('div');
+        meta.className = 'watch-queue-meta';
+        meta.textContent = `Thêm bởi ${item.addedBy?.displayName || 'Thành viên'}`;
+        info.appendChild(title);
+        info.appendChild(meta);
+
+        const actions = document.createElement('div');
+        actions.className = 'watch-queue-actions';
+        const playBtn = document.createElement('button');
+        playBtn.type = 'button';
+        playBtn.className = 'btn btn-soft btn-sm';
+        playBtn.textContent = '▶';
+        playBtn.title = 'Phát bài này ngay';
+        playBtn.addEventListener('click', () => {
+          this.getSocket()?.emit('watch:queue-play', { conversationId: convId, itemId: item.id });
+        });
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-outline btn-sm';
+        delBtn.textContent = '×';
+        delBtn.title = 'Xóa khỏi hàng đợi';
+        delBtn.addEventListener('click', () => {
+          this.getSocket()?.emit('watch:queue-remove', { conversationId: convId, itemId: item.id });
+        });
+        actions.appendChild(playBtn);
+        actions.appendChild(delBtn);
+
+        row.appendChild(num);
+        row.appendChild(thumb);
+        row.appendChild(info);
+        row.appendChild(actions);
+        this.elWatchQueueList.appendChild(row);
+      });
     }
 
     async applyWatchState(watch) {
@@ -897,7 +1346,9 @@ const STREAM_ICE_CONFIG = {
         return;
       }
 
-      this.elWatchMeta.textContent = `Đang xem bởi ${watch.updatedBy?.displayName || 'một thành viên'} · ${watch.isPlaying ? 'Đang phát' : 'Tạm dừng'}`;
+      this.renderWatchQueue(watch);
+      const trackTitle = watch.title || `YouTube · ${watch.videoId}`;
+      this.elWatchMeta.textContent = `${trackTitle} · ${watch.updatedBy?.displayName || 'Thành viên'} · ${watch.isPlaying ? 'Đang phát' : 'Tạm dừng'}`;
 
       if (this.ytVideoId === watch.videoId && this.watchConvId === convId && this.ytPlayer) {
         this.syncPlayerToState(watch);
@@ -906,11 +1357,11 @@ const STREAM_ICE_CONFIG = {
 
       this.ytVideoId = watch.videoId;
       this.watchConvId = convId;
+      this.lastWatchEndedVideoId = null;
       this.elWatchHost.innerHTML = '<div id="yt-player-mount"></div>';
 
       const apiOk = await loadYouTubeIframeApi();
       if (!apiOk || !window.YT?.Player) {
-        // Fallback plain iframe embed
         const iframe = document.createElement('iframe');
         iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(watch.videoId)}?autoplay=1&start=${Math.floor(watch.currentTime || 0)}`;
         iframe.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture';
@@ -941,6 +1392,7 @@ const STREAM_ICE_CONFIG = {
             const curConv = this.getActiveConvId();
             if (!curConv) return;
             if (ev.data === window.YT.PlayerState.PLAYING) {
+              this.lastWatchEndedVideoId = null;
               this.getSocket()?.emit('watch:sync', {
                 conversationId: curConv,
                 isPlaying: true,
@@ -952,6 +1404,16 @@ const STREAM_ICE_CONFIG = {
                 isPlaying: false,
                 currentTime: this.ytPlayer.getCurrentTime?.() || 0,
               });
+            } else if (ev.data === window.YT.PlayerState.ENDED) {
+              const endedId = this.ytVideoId;
+              if (endedId && this.lastWatchEndedVideoId !== endedId) {
+                this.lastWatchEndedVideoId = endedId;
+                this.getSocket()?.emit('watch:next', {
+                  conversationId: curConv,
+                  expectedVideoId: endedId,
+                  fromEnded: true,
+                });
+              }
             }
           },
         },
@@ -1066,6 +1528,245 @@ const STREAM_ICE_CONFIG = {
           this.elCaroBoard.appendChild(btn);
         }
       }
+    }
+
+    // ---------- Word Chain (Nối Từ) Rendering ----------
+    renderWordChain(game) {
+      if (!game) {
+        this.elWcSetupForm.classList.remove('hidden');
+        this.elWcActiveArea.classList.add('hidden');
+        return;
+      }
+
+      if (game.serverNowMs) this.syncServerClock(game.serverNowMs);
+      this.elWcSetupForm.classList.add('hidden');
+      this.elWcActiveArea.classList.remove('hidden');
+
+      const me = this.getCurrentUser();
+      const isPlaying = game.status === 'playing';
+      const isMyPrevTurn = Boolean(!game.soloPractice && game.lastUser && me && game.lastUser.id === me.id);
+
+      this.elWcRoundBadge.textContent = game.soloPractice
+        ? `${game.wordCount} lượt nối · Tập luyện`
+        : `${game.wordCount} lượt nối`;
+      this.elWcRerollBtn.classList.toggle('hidden', !(isPlaying && (game.wordCount || 0) === 0));
+      this.elWcCurrentWord.textContent = game.currentWord;
+      this.elWcTargetSyllable.textContent = game.nextSyllable;
+      this.elWcNextHint.classList.toggle('hidden', !isPlaying);
+      this.elWcSubmitForm.classList.toggle('hidden', !isPlaying);
+      this.elWcFinishedBanner.classList.toggle('hidden', isPlaying);
+      this.elWcNewRow.classList.toggle('hidden', isPlaying);
+
+      if (isPlaying) {
+        this.elWcInput.disabled = isMyPrevTurn;
+        this.elWcInput.placeholder = isMyPrevTurn
+          ? 'Bạn vừa nối rồi — chờ bạn khác nối tiếp nhé!'
+          : `Nhập 2 tiếng bắt đầu bằng "${game.nextSyllable}"...`;
+      } else {
+        this.elWcSubmitError.classList.add('hidden');
+        if (game.winner) {
+          this.elWcFinishedBanner.textContent = `🏆 Hết giờ! ${game.winner.displayName} giữ từ "${game.currentWord}" và nhận +3 điểm thưởng!`;
+        } else {
+          this.elWcFinishedBanner.textContent = `⏰ Hết giờ! Chưa ai nối tiếp từ "${game.currentWord}".`;
+        }
+      }
+
+      // History chips
+      this.elWcHistory.innerHTML = '';
+      const words = Array.isArray(game.words) ? [...game.words].reverse() : [];
+      for (const item of words) {
+        const chip = document.createElement('div');
+        chip.className = `wc-chip${item.isStarter ? ' is-starter' : ''}`;
+        const w = document.createElement('strong');
+        w.textContent = item.word;
+        const who = document.createElement('span');
+        who.textContent = item.isStarter ? 'Khởi đầu' : item.user?.displayName || 'Bạn';
+        chip.appendChild(w);
+        chip.appendChild(who);
+        this.elWcHistory.appendChild(chip);
+      }
+
+      // Leaderboard
+      this.elWcLeaderboard.innerHTML = '';
+      const lb = Array.isArray(game.leaderboard) ? game.leaderboard : [];
+      if (lb.length === 0) {
+        this.elWcLeaderboard.innerHTML = '<div class="game-lb-empty">Chưa có ai ghi điểm</div>';
+      } else {
+        lb.forEach((entry, idx) => {
+          const row = document.createElement('div');
+          row.className = 'game-lb-row';
+          const rank = document.createElement('span');
+          rank.className = 'game-lb-rank';
+          rank.textContent = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+          const name = document.createElement('span');
+          name.className = 'game-lb-name';
+          name.textContent = entry.user?.displayName || 'Bạn';
+          const sc = document.createElement('span');
+          sc.className = 'game-lb-score';
+          sc.textContent = `${entry.score}đ`;
+          row.appendChild(rank);
+          row.appendChild(name);
+          row.appendChild(sc);
+          this.elWcLeaderboard.appendChild(row);
+        });
+      }
+      this.updateGameTimerBars();
+    }
+
+    // ---------- Quick Trivia Quiz (Đố Vui Nhanh) Rendering ----------
+    renderQuiz(game) {
+      if (!game) {
+        this.elQuizSetupForm.classList.remove('hidden');
+        this.elQuizActiveArea.classList.add('hidden');
+        this.lastQuizQuestionId = null;
+        this.myQuizSelectedOption = null;
+        return;
+      }
+
+      if (game.serverNowMs) this.syncServerClock(game.serverNowMs);
+      this.elQuizSetupForm.classList.add('hidden');
+      this.elQuizActiveArea.classList.remove('hidden');
+
+      const me = this.getCurrentUser();
+      const catLabel = (game.categories || []).find((c) => c.id === game.category)?.label || 'Tất cả';
+      this.elQuizCatBadge.textContent = catLabel;
+
+      const q = game.currentQuestion;
+      if (q && q.id !== this.lastQuizQuestionId) {
+        this.lastQuizQuestionId = q.id;
+        this.myQuizSelectedOption = null;
+      }
+
+      const isFinished = game.status === 'finished';
+      const isReveal = game.status === 'reveal';
+      this.elQuizQuestionCard.classList.toggle('hidden', isFinished);
+      this.elQuizFinishedCard.classList.toggle('hidden', !isFinished);
+      this.elQuizLiveBoardBox.classList.toggle('hidden', isFinished);
+      this.elQuizNextBtn.classList.toggle('hidden', isFinished);
+
+      if (isFinished) {
+        this.elQuizProgressBadge.textContent = 'Hoàn thành';
+        this.elQuizPodium.innerHTML = '';
+        const lb = Array.isArray(game.leaderboard) ? game.leaderboard : [];
+        if (lb.length === 0) {
+          this.elQuizPodium.innerHTML = '<div class="game-lb-empty">Chưa có ai trả lời trong ván này.</div>';
+        } else {
+          lb.forEach((entry, idx) => {
+            const row = document.createElement('div');
+            row.className = `quiz-podium-row${idx === 0 ? ' rank-1' : ''}`;
+            const rank = document.createElement('span');
+            rank.className = 'game-lb-rank';
+            rank.textContent = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+            const name = document.createElement('span');
+            name.className = 'game-lb-name';
+            name.textContent = entry.user?.displayName || 'Bạn';
+            const detail = document.createElement('span');
+            detail.className = 'quiz-podium-detail';
+            detail.textContent = `${entry.correctCount}/${game.totalQuestions} đúng`;
+            const sc = document.createElement('span');
+            sc.className = 'game-lb-score';
+            sc.textContent = `${entry.score}đ`;
+            row.appendChild(rank);
+            row.appendChild(name);
+            row.appendChild(detail);
+            row.appendChild(sc);
+            this.elQuizPodium.appendChild(row);
+          });
+        }
+        this.updateGameTimerBars();
+        return;
+      }
+
+      this.elQuizProgressBadge.textContent = `Câu ${game.currentIndex + 1}/${game.totalQuestions}`;
+      this.elQuizNextBtn.textContent = isReveal
+        ? game.currentIndex + 1 >= game.totalQuestions
+          ? 'Xem kết quả'
+          : 'Câu tiếp theo'
+        : 'Mở đáp án';
+
+      this.elQuizQuestionText.textContent = q?.question || '';
+      const hasAnswered = Boolean(me && (game.answeredUserIds || []).includes(me.id));
+      const myRoundResult = isReveal
+        ? (game.lastRoundResults || []).find((r) => r.user?.id === me?.id)
+        : null;
+      const effectiveSelected =
+        myRoundResult !== undefined && myRoundResult !== null
+          ? myRoundResult.optionIndex
+          : this.myQuizSelectedOption;
+
+      this.elQuizOptionsGrid.innerHTML = '';
+      const letters = ['A', 'B', 'C', 'D'];
+      (q?.options || []).forEach((optText, idx) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'quiz-option-btn';
+        if (effectiveSelected === idx) btn.classList.add('selected');
+        if (isReveal) {
+          if (idx === q.correctIndex) btn.classList.add('correct');
+          else if (effectiveSelected === idx) btn.classList.add('wrong');
+        }
+        btn.disabled = hasAnswered || isReveal;
+
+        const key = document.createElement('span');
+        key.className = 'quiz-opt-key';
+        key.textContent = letters[idx] || String(idx + 1);
+        const text = document.createElement('span');
+        text.className = 'quiz-opt-text';
+        text.textContent = optText;
+        btn.appendChild(key);
+        btn.appendChild(text);
+
+        btn.addEventListener('click', () => {
+          const convId = this.getActiveConvId();
+          if (!convId || hasAnswered || isReveal) return;
+          this.myQuizSelectedOption = idx;
+          this.getSocket()?.emit('quiz:answer', { conversationId: convId, optionIndex: idx }, (res) => {
+            if (res && !res.ok && res.error) {
+              this.showToast(res.error, true);
+            }
+          });
+        });
+        this.elQuizOptionsGrid.appendChild(btn);
+      });
+
+      this.elQuizAnsweredMeta.textContent = isReveal
+        ? `${game.answeredCount || 0} người đã trả lời câu này`
+        : hasAnswered
+          ? `✅ Bạn đã chọn đáp án · Chờ hết giờ hoặc bấm "Mở đáp án" (${game.answeredCount || 0} người đã chọn)`
+          : `${game.answeredCount || 0} người đã chọn đáp án`;
+
+      if (isReveal && q?.explanation) {
+        this.elQuizExplanation.textContent = `💡 ${q.explanation}`;
+        this.elQuizExplanation.classList.remove('hidden');
+      } else {
+        this.elQuizExplanation.classList.add('hidden');
+      }
+
+      // Live leaderboard
+      this.elQuizLeaderboard.innerHTML = '';
+      const lb = Array.isArray(game.leaderboard) ? game.leaderboard : [];
+      if (lb.length === 0) {
+        this.elQuizLeaderboard.innerHTML = '<div class="game-lb-empty">Chọn đáp án đúng thật nhanh để ghi điểm!</div>';
+      } else {
+        lb.forEach((entry, idx) => {
+          const row = document.createElement('div');
+          row.className = 'game-lb-row';
+          const rank = document.createElement('span');
+          rank.className = 'game-lb-rank';
+          rank.textContent = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+          const name = document.createElement('span');
+          name.className = 'game-lb-name';
+          name.textContent = entry.user?.displayName || 'Bạn';
+          const sc = document.createElement('span');
+          sc.className = 'game-lb-score';
+          sc.textContent = `${entry.score}đ`;
+          row.appendChild(rank);
+          row.appendChild(name);
+          row.appendChild(sc);
+          this.elQuizLeaderboard.appendChild(row);
+        });
+      }
+      this.updateGameTimerBars();
     }
   }
 

@@ -728,6 +728,8 @@
     // Group 3 Activity events
     socket.on('watch:state', (payload) => activityManager?.handleWatchState(payload));
     socket.on('caro:state', (payload) => activityManager?.handleCaroState(payload));
+    socket.on('wordchain:state', (payload) => activityManager?.handleWordChainState(payload));
+    socket.on('quiz:state', (payload) => activityManager?.handleQuizState(payload));
     socket.on('draw:state', (payload) => activityManager?.handleDrawState(payload));
     socket.on('draw:strokes', (payload) => activityManager?.handleDrawStrokes(payload));
     socket.on('draw:cleared', (payload) => activityManager?.handleDrawCleared(payload));
@@ -1043,8 +1045,24 @@
         label: `🖥️ ${sum.stream.hostUser?.displayName || 'Bạn'} đang chiếu màn hình (${sum.stream.viewerCount || 0} xem)`,
       });
     }
-    if (sum.watch) active.push({ tab: 'watch', label: '📺 Xem YouTube chung' });
+    if (sum.watch) {
+      const qLen = sum.watch.queue?.length || 0;
+      active.push({
+        tab: 'watch',
+        label: qLen > 0 ? `🎵 Xem & Nghe chung (+${qLen} chờ)` : '🎵 Xem & Nghe chung',
+      });
+    }
     if (sum.caro) active.push({ tab: 'caro', label: '⭕ Ván Cờ Caro' });
+    if (sum.wordChain && sum.wordChain.status === 'playing') {
+      active.push({ tab: 'games', gameMode: 'wordchain', label: `🔤 Nối Từ ("${sum.wordChain.currentWord}")` });
+    }
+    if (sum.quiz && sum.quiz.status !== 'finished') {
+      active.push({
+        tab: 'games',
+        gameMode: 'quiz',
+        label: `⚡ Đố Vui (${sum.quiz.currentIndex + 1}/${sum.quiz.totalQuestions})`,
+      });
+    }
     if (sum.boardActive) active.push({ tab: 'draw', label: '🎨 Bảng vẽ chung' });
 
     dot.classList.toggle('hidden', active.length === 0);
@@ -1055,6 +1073,7 @@
     $('activity-banner-text').textContent = `Đang mở: ${active.map((a) => a.label).join(' · ')}`;
     $('activity-banner-open-btn').textContent = active[0].tab === 'stream' ? 'Xem ngay' : 'Mở ngay';
     $('activity-banner-open-btn').dataset.openTab = active[0].tab;
+    $('activity-banner-open-btn').dataset.openGameMode = active[0].gameMode || '';
     banner.classList.remove('hidden');
   }
 
@@ -1203,6 +1222,16 @@
       footer.className = 'yt-preview-footer';
       const label = document.createElement('span');
       label.textContent = 'Video YouTube';
+      const btns = document.createElement('div');
+      btns.className = 'yt-preview-btns';
+      const queueBtn = document.createElement('button');
+      queueBtn.type = 'button';
+      queueBtn.className = 'btn btn-outline btn-sm';
+      queueBtn.textContent = '+ Hàng đợi';
+      queueBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        activityManager?.addVideoToQueue(firstYouTubeUrl);
+      });
       const watchBtn = document.createElement('button');
       watchBtn.type = 'button';
       watchBtn.className = 'btn btn-soft btn-sm';
@@ -1211,8 +1240,10 @@
         e.stopPropagation();
         activityManager?.openWithVideo(firstYouTubeUrl);
       });
+      btns.appendChild(queueBtn);
+      btns.appendChild(watchBtn);
       footer.appendChild(label);
-      footer.appendChild(watchBtn);
+      footer.appendChild(btns);
       card.appendChild(footer);
       containerEl.appendChild(card);
     }
@@ -3245,7 +3276,9 @@
     });
     $('activity-banner-open-btn').addEventListener('click', (e) => {
       const tab = e.currentTarget.dataset.openTab || 'watch';
+      const gameMode = e.currentTarget.dataset.openGameMode || '';
       if (tab === 'stream') activityManager?.openStreamAndAutoJoin();
+      else if (tab === 'games' && gameMode) activityManager?.openGameMode(gameMode);
       else activityManager?.openTab(tab);
     });
 

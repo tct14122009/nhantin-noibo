@@ -38,7 +38,7 @@ const {
 } = require('./db');
 const { signToken, verifyToken, pickAvatarColor, requireAuth, requireAdmin } = require('./auth');
 const { CallManager } = require('./callManager');
-const { ActivityManager } = require('./activityManager');
+const { ActivityManager, parseYouTubeId } = require('./activityManager');
 
 const ROOT_DIR = path.join(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
@@ -242,6 +242,76 @@ const captureAlertCooldowns = new Map(); // "userId:convId" -> timestampMs
 const CAPTURE_COOLDOWN_MS = Number(process.env.CAPTURE_COOLDOWN_MS || 5000);
 const callManager = new CallManager();
 const activityManager = new ActivityManager();
+const ytTitleCache = new Map(); // videoId -> title
+const MAX_YT_TITLE_CACHE = 200;
+
+async function fetchYouTubeTitle(videoId) {
+  if (!videoId || process.env.SKIP_OEMBED === '1') return '';
+  if (ytTitleCache.has(videoId)) return ytTitleCache.get(videoId);
+  try {
+    const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(
+      `https://www.youtube.com/watch?v=${videoId}`
+    )}&format=json`;
+    const res = await fetch(oembedUrl, { signal: AbortSignal.timeout(1200) });
+    if (!res.ok) return '';
+    const data = await res.json();
+    const title = String(data?.title || '').trim().slice(0, 100);
+    if (title) {
+      if (ytTitleCache.size >= MAX_YT_TITLE_CACHE) {
+        const firstKey = ytTitleCache.keys().next().value;
+        if (firstKey) ytTitleCache.delete(firstKey);
+      }
+      ytTitleCache.set(videoId, title);
+    }
+    return title;
+  } catch {
+    return '';
+  }
+}
+
+activityManager.setHooks({
+  async onWordChainTimeout(convId, game) {
+    try {
+      if (!io) return;
+      io.to(`conv:${convId}`).emit('wordchain:state', { conversationId: convId, game });
+      const actorId = game.winner?.id || game.hostUser?.id;
+      if (actorId) {
+        const text = game.winner
+          ? `🏆 Nối Từ kết thúc! ${game.winner.displayName} giữ từ cuối cùng "${game.currentWord}" (+3 điểm thưởng, ${game.wordCount} lượt nối).`
+          : `🔤 Ván Nối Từ đã hết giờ (từ "${game.currentWord}" chưa có ai nối).`;
+        const sysMsg = await createSystemMessage(convId, actorId, text, 'system');
+        io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        await emitConversationUpdate(convId, 'conversation:updated');
+      }
+    } catch (err) {
+      console.error('onWordChainTimeout error:', err);
+    }
+  },
+  async onQuizUpdate(convId, game, { justFinished } = {}) {
+    try {
+      if (!io) return;
+      io.to(`conv:${convId}`).emit('quiz:state', { conversationId: convId, game });
+      if (justFinished) {
+        const top3 = (game.leaderboard || []).slice(0, 3);
+        const actorId = top3[0]?.user?.id || game.hostUser?.id;
+        if (actorId) {
+          const summary =
+            top3.length > 0
+              ? `⚡ Đố Vui kết thúc! Bảng vàng: ${top3
+                  .map((e, i) => `#${i + 1} ${e.user.displayName} (${e.score}đ)`)
+                  .join(' · ')}`
+              : '⚡ Ván Đố Vui đã kết thúc (chưa có ai trả lời).';
+          const sysMsg = await createSystemMessage(convId, actorId, summary, 'system');
+          io.to(`conv:${convId}`).emit('message:new', sysMsg);
+          await emitConversationUpdate(convId, 'conversation:updated');
+        }
+      }
+    } catch (err) {
+      console.error('onQuizUpdate error:', err);
+    }
+  },
+});
+
 let io = null;
 let expireSweeperTimer = null;
 let isSweeping = false;
@@ -1745,6 +1815,8 @@ function attachSocketIO(server) {
         caro: activityManager.getCaroState(convId),
         board: activityManager.getBoardState(convId),
         stream: activityManager.getStreamSummary(convId),
+        wordChain: activityManager.getWordChainState(convId),
+        quiz: activityManager.getQuizState(convId),
       });
     });
 
@@ -1754,15 +1826,21 @@ function attachSocketIO(server) {
         if (!convId || !(await isConversationMember(convId, userId))) {
           return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
         }
+        const videoId = parseYouTubeId(payload?.url);
+        if (!videoId) {
+          return cb?.({ ok: false, error: 'Đường link YouTube không hợp lệ.' });
+        }
         const freshUser = sanitizeUser(await getUserById(userId));
-        const watch = activityManager.setWatchVideo(convId, payload?.url, freshUser);
+        const resolvedTitle =
+          String(payload?.title || '').trim().slice(0, 100) || (await fetchYouTubeTitle(videoId));
+        const watch = activityManager.setWatchVideo(convId, videoId, freshUser, resolvedTitle);
         if (!watch) {
           return cb?.({ ok: false, error: 'Đường link YouTube không hợp lệ.' });
         }
         const sysMsg = await createSystemMessage(
           convId,
           userId,
-          `${freshUser.displayName} đã mở Xem YouTube chung`,
+          `${freshUser.displayName} đã mở Xem & Nghe chung: ${watch.title}`,
           'system'
         );
         io.to(`conv:${convId}`).emit('message:new', sysMsg);
@@ -1773,6 +1851,106 @@ function attachSocketIO(server) {
         console.error('watch:set-video error:', err);
         cb?.({ ok: false, error: 'Không thể mở video.' });
       }
+    });
+
+    socket.on('watch:queue-add', async (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !(await isConversationMember(convId, userId))) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const videoId = parseYouTubeId(payload?.url);
+        if (!videoId) {
+          return cb?.({ ok: false, error: 'Đường link YouTube không hợp lệ.' });
+        }
+        const freshUser = sanitizeUser(await getUserById(userId));
+        const resolvedTitle =
+          String(payload?.title || '').trim().slice(0, 100) || (await fetchYouTubeTitle(videoId));
+        const res = activityManager.addToWatchQueue(convId, videoId, freshUser, resolvedTitle);
+        if (!res.ok) return cb?.(res);
+
+        const text = res.autoStarted
+          ? `🎵 ${freshUser.displayName} đã mở phòng nghe nhạc chung: ${res.watch.title}`
+          : `➕ ${freshUser.displayName} đã thêm vào hàng đợi: ${res.item.title}`;
+        const sysMsg = await createSystemMessage(convId, userId, text, 'system');
+        io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        io.to(`conv:${convId}`).emit('watch:state', { conversationId: convId, watch: res.watch });
+        await emitConversationUpdate(convId, 'conversation:updated');
+        cb?.(res);
+      } catch (err) {
+        console.error('watch:queue-add error:', err);
+        cb?.({ ok: false, error: 'Không thể thêm vào hàng đợi.' });
+      }
+    });
+
+    socket.on('watch:queue-play', async (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !(await isConversationMember(convId, userId))) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const freshUser = sanitizeUser(await getUserById(userId));
+        const res = activityManager.playQueueItem(convId, String(payload?.itemId || ''), freshUser);
+        if (!res.ok) return cb?.(res);
+        io.to(`conv:${convId}`).emit('watch:state', { conversationId: convId, watch: res.watch });
+        await emitConversationUpdate(convId, 'conversation:updated');
+        cb?.(res);
+      } catch (err) {
+        console.error('watch:queue-play error:', err);
+        cb?.({ ok: false, error: 'Không thể chuyển bài.' });
+      }
+    });
+
+    socket.on('watch:queue-remove', async (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !(await isConversationMember(convId, userId))) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const res = activityManager.removeFromWatchQueue(convId, String(payload?.itemId || ''));
+      if (!res.ok) return cb?.(res);
+      io.to(`conv:${convId}`).emit('watch:state', { conversationId: convId, watch: res.watch });
+      await emitConversationUpdate(convId, 'conversation:updated');
+      cb?.(res);
+    });
+
+    socket.on('watch:queue-clear', async (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !(await isConversationMember(convId, userId))) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const res = activityManager.clearWatchQueue(convId);
+      io.to(`conv:${convId}`).emit('watch:state', { conversationId: convId, watch: res.watch });
+      await emitConversationUpdate(convId, 'conversation:updated');
+      cb?.(res);
+    });
+
+    socket.on('watch:next', async (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !(await isConversationMember(convId, userId))) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const freshUser = sanitizeUser(await getUserById(userId));
+      const res = activityManager.advanceWatchQueue(convId, freshUser, {
+        expectedVideoId: payload?.expectedVideoId ? String(payload.expectedVideoId) : null,
+        fromEnded: Boolean(payload?.fromEnded),
+      });
+      if (!res.ok) return cb?.(res);
+      if (!res.ignored) {
+        io.to(`conv:${convId}`).emit('watch:state', { conversationId: convId, watch: res.watch });
+        await emitConversationUpdate(convId, 'conversation:updated');
+      }
+      cb?.(res);
+    });
+
+    socket.on('watch:loop', async (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !(await isConversationMember(convId, userId))) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const res = activityManager.setWatchLoopMode(convId, String(payload?.loopMode || 'off'));
+      if (!res.ok) return cb?.(res);
+      io.to(`conv:${convId}`).emit('watch:state', { conversationId: convId, watch: res.watch });
+      cb?.(res);
     });
 
     socket.on('watch:sync', async (payload) => {
@@ -1794,6 +1972,141 @@ function attachSocketIO(server) {
       if (!convId || !(await isConversationMember(convId, userId))) return;
       activityManager.stopWatch(convId);
       io.to(`conv:${convId}`).emit('watch:state', { conversationId: convId, watch: null });
+      await emitConversationUpdate(convId, 'conversation:updated');
+    });
+
+    // ----- Word Chain (Nối Từ) -----
+    socket.on('wordchain:start', async (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !(await isConversationMember(convId, userId))) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const freshUser = sanitizeUser(await getUserById(userId));
+        const res = activityManager.startWordChain(convId, freshUser, {
+          turnSeconds: payload?.turnSeconds,
+          startWord: payload?.startWord,
+          soloPractice: payload?.soloPractice,
+        });
+        if (!res.ok) return cb?.(res);
+        const sysMsg = await createSystemMessage(
+          convId,
+          userId,
+          `🔤 ${freshUser.displayName} đã mở ván Nối Từ! Từ mở đầu: "${res.game.currentWord}" (${res.game.turnSeconds}s/lượt)`,
+          'system'
+        );
+        io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        io.to(`conv:${convId}`).emit('wordchain:state', { conversationId: convId, game: res.game });
+        await emitConversationUpdate(convId, 'conversation:updated');
+        cb?.(res);
+      } catch (err) {
+        console.error('wordchain:start error:', err);
+        cb?.({ ok: false, error: 'Không thể bắt đầu ván Nối Từ.' });
+      }
+    });
+
+    socket.on('wordchain:reroll', async (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !(await isConversationMember(convId, userId))) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const res = activityManager.rerollWordChain(convId);
+      if (!res.ok) return cb?.(res);
+      io.to(`conv:${convId}`).emit('wordchain:state', { conversationId: convId, game: res.game });
+      cb?.(res);
+    });
+
+    socket.on('wordchain:submit', async (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !(await isConversationMember(convId, userId))) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const freshUser = sanitizeUser(await getUserById(userId));
+      const res = activityManager.submitWordChain(convId, freshUser, payload?.word);
+      if (!res.ok) return cb?.(res);
+      io.to(`conv:${convId}`).emit('wordchain:state', { conversationId: convId, game: res.game });
+      cb?.(res);
+    });
+
+    socket.on('wordchain:close', async (payload) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !(await isConversationMember(convId, userId))) return;
+      activityManager.closeWordChain(convId);
+      io.to(`conv:${convId}`).emit('wordchain:state', { conversationId: convId, game: null });
+      await emitConversationUpdate(convId, 'conversation:updated');
+    });
+
+    // ----- Quick Trivia Quiz (Đố Vui Nhanh) -----
+    socket.on('quiz:start', async (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !(await isConversationMember(convId, userId))) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const freshUser = sanitizeUser(await getUserById(userId));
+        const res = activityManager.startQuiz(convId, freshUser, {
+          category: payload?.category,
+          totalQuestions: payload?.totalQuestions,
+          questionSeconds: payload?.questionSeconds,
+        });
+        if (!res.ok) return cb?.(res);
+        const catObj = res.game.categories.find((c) => c.id === res.game.category);
+        const sysMsg = await createSystemMessage(
+          convId,
+          userId,
+          `⚡ ${freshUser.displayName} đã mở ván Đố Vui Nhanh (${res.game.totalQuestions} câu · ${catObj?.label || 'Tất cả'})`,
+          'system'
+        );
+        io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        io.to(`conv:${convId}`).emit('quiz:state', { conversationId: convId, game: res.game });
+        await emitConversationUpdate(convId, 'conversation:updated');
+        cb?.(res);
+      } catch (err) {
+        console.error('quiz:start error:', err);
+        cb?.({ ok: false, error: 'Không thể bắt đầu Đố Vui.' });
+      }
+    });
+
+    socket.on('quiz:answer', async (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !(await isConversationMember(convId, userId))) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const freshUser = sanitizeUser(await getUserById(userId));
+      const res = activityManager.answerQuiz(convId, freshUser, payload?.optionIndex);
+      if (!res.ok) return cb?.(res);
+      io.to(`conv:${convId}`).emit('quiz:state', { conversationId: convId, game: res.game });
+      cb?.(res);
+    });
+
+    socket.on('quiz:next', async (payload, cb) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !(await isConversationMember(convId, userId))) {
+        return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+      }
+      const res = activityManager.advanceQuiz(convId);
+      if (!res.ok) return cb?.(res);
+      io.to(`conv:${convId}`).emit('quiz:state', { conversationId: convId, game: res.game });
+      if (res.justFinished) {
+        const top3 = (res.game.leaderboard || []).slice(0, 3);
+        const summary =
+          top3.length > 0
+            ? `⚡ Đố Vui kết thúc! Bảng vàng: ${top3
+                .map((e, i) => `#${i + 1} ${e.user.displayName} (${e.score}đ)`)
+                .join(' · ')}`
+            : '⚡ Ván Đố Vui đã kết thúc (chưa có ai trả lời).';
+        const sysMsg = await createSystemMessage(convId, userId, summary, 'system');
+        io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        await emitConversationUpdate(convId, 'conversation:updated');
+      }
+      cb?.(res);
+    });
+
+    socket.on('quiz:close', async (payload) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId || !(await isConversationMember(convId, userId))) return;
+      activityManager.closeQuiz(convId);
+      io.to(`conv:${convId}`).emit('quiz:state', { conversationId: convId, game: null });
       await emitConversationUpdate(convId, 'conversation:updated');
     });
 
@@ -2480,6 +2793,7 @@ async function startServer() {
       clearInterval(expireSweeperTimer);
       expireSweeperTimer = null;
     }
+    activityManager.clearAllTimers();
   });
 
   await new Promise((resolve, reject) => {

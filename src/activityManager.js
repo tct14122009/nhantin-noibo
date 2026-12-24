@@ -1,5 +1,49 @@
+const { WORD_CHAIN_STARTERS, QUIZ_CATEGORIES, QUIZ_QUESTIONS } = require('./gameData');
+
 const CARO_SIZE = 15;
 const MAX_BOARD_STROKES = 3000;
+const MAX_WATCH_QUEUE = 40;
+const ALLOWED_LOOP_MODES = new Set(['off', 'queue', 'one']);
+const ALLOWED_WC_TURNS = new Set([15, 20, 30]);
+const ALLOWED_QUIZ_COUNTS = new Set([5, 8, 10]);
+const ALLOWED_QUIZ_TURNS = new Set([10, 15, 20]);
+
+function normalizeVietnameseWord(raw) {
+  return String(raw || '')
+    .normalize('NFC')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function validateTwoSyllableWord(norm) {
+  if (!norm) return { ok: false, error: 'Vui lòng nhập một cụm 2 tiếng.' };
+  const parts = norm.split(' ');
+  if (parts.length !== 2) {
+    return { ok: false, error: 'Chỉ nhập đúng 2 tiếng (vd: hoa hồng, cà phê).' };
+  }
+  const sylRe = /^[\p{L}]{1,12}$/u;
+  if (!sylRe.test(parts[0]) || !sylRe.test(parts[1])) {
+    return { ok: false, error: 'Từ chỉ được chứa chữ cái, không dùng số hoặc ký tự đặc biệt.' };
+  }
+  if (parts[0] === parts[1]) {
+    return { ok: false, error: 'Không dùng 2 tiếng giống hệt nhau nhé!' };
+  }
+  return { ok: true, parts };
+}
+
+function shuffleArray(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function isFastGameTimersAllowed() {
+  return process.env.ALLOW_FAST_GAME_TIMERS === '1';
+}
 
 function parseYouTubeId(input) {
   const raw = String(input || '').trim();
@@ -40,26 +84,197 @@ function pickUser(user) {
 
 class ActivityManager {
   constructor() {
-    this.watchRooms = new Map(); // convId -> { videoId, isPlaying, currentTime, updatedAtMs, updatedBy }
+    this.watchRooms = new Map(); // convId -> { videoId, title, isPlaying, currentTime, updatedAtMs, updatedBy, loopMode, queue }
     this.caroGames = new Map();  // convId -> game state
     this.boards = new Map();     // convId -> { active, strokes, updatedBy }
     this.liveStreams = new Map(); // convId -> { conversationId, hostSocketId, hostUser, title, startedAt, viewers: Map<socketId, user> }
+    this.wordChains = new Map(); // convId -> word chain state
+    this.wordChainTimers = new Map(); // convId -> Timeout
+    this.quizzes = new Map();    // convId -> quiz state
+    this.quizTimers = new Map(); // convId -> Timeout
+    this.hooks = {};
   }
 
-  // ---------- Watch Together ----------
-  setWatchVideo(conversationId, urlOrId, user) {
+  setHooks(hooks = {}) {
+    this.hooks = { ...this.hooks, ...hooks };
+  }
+
+  clearAllTimers() {
+    for (const timer of this.wordChainTimers.values()) clearTimeout(timer);
+    this.wordChainTimers.clear();
+    for (const timer of this.quizTimers.values()) clearTimeout(timer);
+    this.quizTimers.clear();
+  }
+
+  // ---------- Watch Together & Music Queue ----------
+  createQueueItem(videoId, user, title = '') {
+    const cleanTitle = String(title || '').trim().slice(0, 100);
+    return {
+      id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      videoId,
+      title: cleanTitle || `YouTube · ${videoId}`,
+      addedBy: pickUser(user),
+      addedAt: new Date().toISOString(),
+    };
+  }
+
+  setWatchVideo(conversationId, urlOrId, user, title = '') {
     const videoId = parseYouTubeId(urlOrId);
     if (!videoId) return null;
     const convId = Number(conversationId);
+    const existing = this.watchRooms.get(convId);
+    const cleanTitle = String(title || '').trim().slice(0, 100);
     const state = {
       videoId,
+      title: cleanTitle || `YouTube · ${videoId}`,
       isPlaying: true,
       currentTime: 0,
       updatedAtMs: Date.now(),
       updatedBy: pickUser(user),
+      loopMode: existing?.loopMode || 'off',
+      queue: Array.isArray(existing?.queue) ? existing.queue : [],
     };
     this.watchRooms.set(convId, state);
     return this.getWatchState(convId);
+  }
+
+  addToWatchQueue(conversationId, urlOrId, user, title = '') {
+    const videoId = parseYouTubeId(urlOrId);
+    if (!videoId) return { ok: false, error: 'Đường link YouTube không hợp lệ.' };
+    const convId = Number(conversationId);
+    const existing = this.watchRooms.get(convId);
+
+    if (!existing || !existing.videoId) {
+      const watch = this.setWatchVideo(convId, videoId, user, title);
+      return {
+        ok: true,
+        autoStarted: true,
+        watch,
+        item: {
+          videoId: watch.videoId,
+          title: watch.title,
+          addedBy: watch.updatedBy,
+        },
+      };
+    }
+
+    if (existing.queue.length >= MAX_WATCH_QUEUE) {
+      return { ok: false, error: `Hàng đợi đã đầy (tối đa ${MAX_WATCH_QUEUE} bài).` };
+    }
+
+    const item = this.createQueueItem(videoId, user, title);
+    existing.queue.push(item);
+    return {
+      ok: true,
+      autoStarted: false,
+      watch: this.getWatchState(convId),
+      item: { ...item },
+    };
+  }
+
+  playQueueItem(conversationId, itemId, user) {
+    const convId = Number(conversationId);
+    const room = this.watchRooms.get(convId);
+    if (!room) return { ok: false, error: 'Chưa có phòng phát nhạc nào.' };
+    const idx = room.queue.findIndex((q) => q.id === itemId);
+    if (idx < 0) return { ok: false, error: 'Không tìm thấy bài này trong hàng đợi.' };
+    const [picked] = room.queue.splice(idx, 1);
+    room.videoId = picked.videoId;
+    room.title = picked.title || `YouTube · ${picked.videoId}`;
+    room.isPlaying = true;
+    room.currentTime = 0;
+    room.updatedAtMs = Date.now();
+    room.updatedBy = pickUser(user);
+    return { ok: true, watch: this.getWatchState(convId), item: picked };
+  }
+
+  removeFromWatchQueue(conversationId, itemId) {
+    const convId = Number(conversationId);
+    const room = this.watchRooms.get(convId);
+    if (!room) return { ok: false, error: 'Chưa có phòng phát nhạc nào.' };
+    const idx = room.queue.findIndex((q) => q.id === itemId);
+    if (idx < 0) return { ok: false, error: 'Không tìm thấy bài cần xóa.' };
+    room.queue.splice(idx, 1);
+    return { ok: true, watch: this.getWatchState(convId) };
+  }
+
+  clearWatchQueue(conversationId) {
+    const convId = Number(conversationId);
+    const room = this.watchRooms.get(convId);
+    if (!room) return { ok: true, watch: null };
+    room.queue = [];
+    return { ok: true, watch: this.getWatchState(convId) };
+  }
+
+  setWatchLoopMode(conversationId, loopMode) {
+    const convId = Number(conversationId);
+    const mode = ALLOWED_LOOP_MODES.has(loopMode) ? loopMode : 'off';
+    const room = this.watchRooms.get(convId);
+    if (!room) return { ok: false, error: 'Hãy mở một video trước khi đổi chế độ lặp.' };
+    room.loopMode = mode;
+    return { ok: true, watch: this.getWatchState(convId) };
+  }
+
+  advanceWatchQueue(conversationId, user, { expectedVideoId = null, fromEnded = false } = {}) {
+    const convId = Number(conversationId);
+    const room = this.watchRooms.get(convId);
+    if (!room || !room.videoId) return { ok: false, error: 'Chưa có video nào đang phát.' };
+
+    if (fromEnded && expectedVideoId && room.videoId !== expectedVideoId) {
+      return { ok: true, ignored: true, watch: this.getWatchState(convId) };
+    }
+
+    const now = Date.now();
+    if (fromEnded && room.loopMode === 'one') {
+      if (now - room.updatedAtMs < 2000) {
+        return { ok: true, ignored: true, watch: this.getWatchState(convId) };
+      }
+      room.currentTime = 0;
+      room.isPlaying = true;
+      room.updatedAtMs = now;
+      return { ok: true, watch: this.getWatchState(convId), loopedOne: true };
+    }
+
+    if (room.loopMode === 'queue') {
+      if (room.queue.length === 0) {
+        if (fromEnded && now - room.updatedAtMs < 2000) {
+          return { ok: true, ignored: true, watch: this.getWatchState(convId) };
+        }
+        room.currentTime = 0;
+        room.isPlaying = true;
+        room.updatedAtMs = now;
+        return { ok: true, watch: this.getWatchState(convId), loopedOne: true };
+      }
+      const prevTrack = this.createQueueItem(room.videoId, room.updatedBy || user, room.title);
+      const nextTrack = room.queue.shift();
+      room.queue.push(prevTrack);
+      room.videoId = nextTrack.videoId;
+      room.title = nextTrack.title || `YouTube · ${nextTrack.videoId}`;
+      room.isPlaying = true;
+      room.currentTime = 0;
+      room.updatedAtMs = now;
+      room.updatedBy = pickUser(user);
+      return { ok: true, watch: this.getWatchState(convId), nextTrack };
+    }
+
+    // loopMode === 'off'
+    if (room.queue.length === 0) {
+      if (fromEnded) {
+        room.isPlaying = false;
+        room.updatedAtMs = now;
+        return { ok: true, endedQueue: true, watch: this.getWatchState(convId) };
+      }
+      return { ok: false, error: 'Hàng đợi đang trống.' };
+    }
+
+    const nextTrack = room.queue.shift();
+    room.videoId = nextTrack.videoId;
+    room.title = nextTrack.title || `YouTube · ${nextTrack.videoId}`;
+    room.isPlaying = true;
+    room.currentTime = 0;
+    room.updatedAtMs = now;
+    room.updatedBy = pickUser(user);
+    return { ok: true, watch: this.getWatchState(convId), nextTrack };
   }
 
   syncWatch(conversationId, { isPlaying, currentTime }, user) {
@@ -85,10 +300,13 @@ class ActivityManager {
     const elapsedSec = s.isPlaying ? Math.max(0, (Date.now() - s.updatedAtMs) / 1000) : 0;
     return {
       videoId: s.videoId,
+      title: s.title || `YouTube · ${s.videoId}`,
       isPlaying: s.isPlaying,
       currentTime: Math.round((s.currentTime + elapsedSec) * 100) / 100,
       updatedAtMs: Date.now(),
       updatedBy: s.updatedBy,
+      loopMode: s.loopMode || 'off',
+      queue: Array.isArray(s.queue) ? s.queue.map((q) => ({ ...q })) : [],
     };
   }
 
@@ -437,6 +655,394 @@ class ActivityManager {
     return results;
   }
 
+  // ---------- Word Chain (Nối Từ) ----------
+  clearWordChainTimer(conversationId) {
+    const convId = Number(conversationId);
+    const t = this.wordChainTimers.get(convId);
+    if (t) {
+      clearTimeout(t);
+      this.wordChainTimers.delete(convId);
+    }
+  }
+
+  pickRandomStarter(excludeWord = '') {
+    const pool = WORD_CHAIN_STARTERS.filter((w) => w !== excludeWord);
+    const list = pool.length > 0 ? pool : WORD_CHAIN_STARTERS;
+    return list[Math.floor(Math.random() * list.length)];
+  }
+
+  scheduleWordChainTimeout(conversationId) {
+    const convId = Number(conversationId);
+    this.clearWordChainTimer(convId);
+    const game = this.wordChains.get(convId);
+    if (!game || game.status !== 'playing') return;
+
+    game.deadlineMs = Date.now() + game.turnSeconds * 1000;
+    const timer = setTimeout(() => {
+      this.wordChainTimers.delete(convId);
+      const cur = this.wordChains.get(convId);
+      if (!cur || cur.status !== 'playing') return;
+
+      cur.status = 'finished';
+      cur.endReason = 'timeout';
+      cur.deadlineMs = Date.now();
+      if (cur.lastUser) {
+        cur.winner = cur.lastUser;
+        const entry = cur.scores.get(cur.lastUser.id) || { user: cur.lastUser, score: 0 };
+        entry.score += 3;
+        cur.scores.set(cur.lastUser.id, entry);
+      } else {
+        cur.winner = null;
+      }
+      this.hooks.onWordChainTimeout?.(convId, this.getWordChainState(convId));
+    }, game.turnSeconds * 1000);
+    if (typeof timer.unref === 'function') timer.unref();
+    this.wordChainTimers.set(convId, timer);
+  }
+
+  startWordChain(conversationId, user, { turnSeconds = 20, startWord = '', soloPractice = false } = {}) {
+    const convId = Number(conversationId);
+    const rawTurn = Number(turnSeconds);
+    const allowFast = isFastGameTimersAllowed() && (rawTurn === 1 || rawTurn === 2);
+    const safeTurn = allowFast ? rawTurn : ALLOWED_WC_TURNS.has(rawTurn) ? rawTurn : 20;
+
+    let starter = '';
+    if (startWord && String(startWord).trim()) {
+      const norm = normalizeVietnameseWord(startWord);
+      const valid = validateTwoSyllableWord(norm);
+      if (!valid.ok) return { ok: false, error: valid.error };
+      starter = norm;
+    } else {
+      starter = this.pickRandomStarter();
+    }
+
+    const parts = starter.split(' ');
+    const game = {
+      status: 'playing',
+      turnSeconds: safeTurn,
+      soloPractice: Boolean(soloPractice),
+      currentWord: starter,
+      nextSyllable: parts[1],
+      words: [{ word: starter, user: null, isStarter: true, at: new Date().toISOString() }],
+      usedWords: new Set([starter]),
+      lastUser: null,
+      scores: new Map(),
+      hostUser: pickUser(user),
+      winner: null,
+      endReason: null,
+      deadlineMs: Date.now() + safeTurn * 1000,
+    };
+
+    this.wordChains.set(convId, game);
+    this.scheduleWordChainTimeout(convId);
+    return { ok: true, game: this.getWordChainState(convId) };
+  }
+
+  rerollWordChain(conversationId) {
+    const convId = Number(conversationId);
+    const game = this.wordChains.get(convId);
+    if (!game || game.status !== 'playing') {
+      return { ok: false, error: 'Chưa có ván Nối Từ nào đang chạy.' };
+    }
+    if (game.words.length > 1) {
+      return { ok: false, error: 'Chỉ đổi được từ khởi đầu khi chưa ai nối.' };
+    }
+    const nextStarter = this.pickRandomStarter(game.currentWord);
+    const parts = nextStarter.split(' ');
+    game.currentWord = nextStarter;
+    game.nextSyllable = parts[1];
+    game.usedWords = new Set([nextStarter]);
+    game.words = [{ word: nextStarter, user: null, isStarter: true, at: new Date().toISOString() }];
+    this.scheduleWordChainTimeout(convId);
+    return { ok: true, game: this.getWordChainState(convId) };
+  }
+
+  submitWordChain(conversationId, user, rawWord) {
+    const convId = Number(conversationId);
+    const game = this.wordChains.get(convId);
+    if (!game) return { ok: false, error: 'Chưa có ván Nối Từ nào.' };
+    if (game.status !== 'playing') return { ok: false, error: 'Ván Nối Từ đã kết thúc.' };
+
+    const norm = normalizeVietnameseWord(rawWord);
+    const valid = validateTwoSyllableWord(norm);
+    if (!valid.ok) return valid;
+
+    if (!game.soloPractice && game.lastUser && game.lastUser.id === user.id) {
+      return { ok: false, error: 'Hãy chờ bạn khác nối lượt này nhé!' };
+    }
+    if (valid.parts[0] !== game.nextSyllable) {
+      return { ok: false, error: `Từ phải bắt đầu bằng "${game.nextSyllable}"!` };
+    }
+    if (game.usedWords.has(norm)) {
+      return { ok: false, error: `Từ "${norm}" đã được dùng trong ván này!` };
+    }
+
+    const pickedUser = pickUser(user);
+    game.usedWords.add(norm);
+    game.currentWord = norm;
+    game.nextSyllable = valid.parts[1];
+    game.lastUser = pickedUser;
+    game.words.push({
+      word: norm,
+      user: pickedUser,
+      isStarter: false,
+      at: new Date().toISOString(),
+    });
+    const entry = game.scores.get(pickedUser.id) || { user: pickedUser, score: 0 };
+    entry.score += 1;
+    entry.user = pickedUser;
+    game.scores.set(pickedUser.id, entry);
+
+    this.scheduleWordChainTimeout(convId);
+    return { ok: true, game: this.getWordChainState(convId) };
+  }
+
+  closeWordChain(conversationId) {
+    const convId = Number(conversationId);
+    this.clearWordChainTimer(convId);
+    this.wordChains.delete(convId);
+  }
+
+  getWordChainState(conversationId) {
+    const g = this.wordChains.get(Number(conversationId));
+    if (!g) return null;
+    const leaderboard = Array.from(g.scores.values())
+      .map((entry) => ({ user: entry.user, score: entry.score }))
+      .sort((a, b) => b.score - a.score || (a.user?.displayName || '').localeCompare(b.user?.displayName || ''));
+    return {
+      status: g.status,
+      turnSeconds: g.turnSeconds,
+      soloPractice: g.soloPractice,
+      currentWord: g.currentWord,
+      nextSyllable: g.nextSyllable,
+      words: g.words.slice(-60),
+      wordCount: Math.max(0, g.words.length - 1),
+      lastUser: g.lastUser,
+      hostUser: g.hostUser,
+      winner: g.winner,
+      endReason: g.endReason,
+      deadlineMs: g.deadlineMs,
+      serverNowMs: Date.now(),
+      leaderboard,
+    };
+  }
+
+  // ---------- Quick Trivia Quiz (Đố Vui Nhanh) ----------
+  clearQuizTimer(conversationId) {
+    const convId = Number(conversationId);
+    const t = this.quizTimers.get(convId);
+    if (t) {
+      clearTimeout(t);
+      this.quizTimers.delete(convId);
+    }
+  }
+
+  scheduleQuizTimer(conversationId, delayMs, action) {
+    const convId = Number(conversationId);
+    this.clearQuizTimer(convId);
+    const game = this.quizzes.get(convId);
+    if (!game || game.status === 'finished') return;
+
+    game.deadlineMs = Date.now() + delayMs;
+    const timer = setTimeout(() => {
+      this.quizTimers.delete(convId);
+      const cur = this.quizzes.get(convId);
+      if (!cur || cur.status === 'finished') return;
+
+      if (action === 'reveal' && cur.status === 'question') {
+        this.revealQuizQuestion(convId);
+        this.hooks.onQuizUpdate?.(convId, this.getQuizState(convId), { justFinished: false });
+      } else if (action === 'advance' && cur.status === 'reveal') {
+        const res = this.advanceQuizInternal(convId);
+        this.hooks.onQuizUpdate?.(convId, this.getQuizState(convId), {
+          justFinished: Boolean(res.justFinished),
+        });
+      }
+    }, delayMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    this.quizTimers.set(convId, timer);
+  }
+
+  startQuiz(conversationId, user, { category = 'all', totalQuestions = 5, questionSeconds = 15 } = {}) {
+    const convId = Number(conversationId);
+    const validCat = QUIZ_CATEGORIES.some((c) => c.id === category) ? category : 'all';
+    const pool = validCat === 'all' ? QUIZ_QUESTIONS : QUIZ_QUESTIONS.filter((q) => q.category === validCat);
+
+    const rawCount = Number(totalQuestions);
+    const allowFast = isFastGameTimersAllowed();
+    const safeCount =
+      allowFast && rawCount === 2 ? 2 : ALLOWED_QUIZ_COUNTS.has(rawCount) ? rawCount : 5;
+    const count = Math.min(safeCount, pool.length);
+
+    const rawTurn = Number(questionSeconds);
+    const safeTurn =
+      allowFast && (rawTurn === 1 || rawTurn === 2)
+        ? rawTurn
+        : ALLOWED_QUIZ_TURNS.has(rawTurn)
+          ? rawTurn
+          : 15;
+
+    const selected = shuffleArray(pool).slice(0, count);
+    const game = {
+      status: 'question',
+      category: validCat,
+      questionSeconds: safeTurn,
+      revealSeconds: allowFast ? 1 : 4.5,
+      questions: selected,
+      currentIndex: 0,
+      hostUser: pickUser(user),
+      answers: new Map(), // userId -> { user, optionIndex, answeredAtMs, remainingRatio }
+      scores: new Map(),  // userId -> { user, score, correctCount }
+      lastRoundResults: [],
+      deadlineMs: Date.now() + safeTurn * 1000,
+    };
+
+    this.quizzes.set(convId, game);
+    this.scheduleQuizTimer(convId, safeTurn * 1000, 'reveal');
+    return { ok: true, game: this.getQuizState(convId) };
+  }
+
+  answerQuiz(conversationId, user, optionIndex) {
+    const convId = Number(conversationId);
+    const game = this.quizzes.get(convId);
+    if (!game) return { ok: false, error: 'Chưa có ván Đố Vui nào.' };
+    if (game.status !== 'question') return { ok: false, error: 'Đã hết thời gian trả lời câu này.' };
+
+    const idx = Number(optionIndex);
+    if (!Number.isInteger(idx) || idx < 0 || idx > 3) {
+      return { ok: false, error: 'Đáp án không hợp lệ.' };
+    }
+    if (game.answers.has(user.id)) {
+      return { ok: false, error: 'Bạn đã chọn đáp án cho câu này rồi.' };
+    }
+
+    const pickedUser = pickUser(user);
+    const remainingRatio = Math.max(
+      0,
+      Math.min(1, (game.deadlineMs - Date.now()) / (game.questionSeconds * 1000))
+    );
+    game.answers.set(pickedUser.id, {
+      user: pickedUser,
+      optionIndex: idx,
+      answeredAtMs: Date.now(),
+      remainingRatio,
+    });
+    if (!game.scores.has(pickedUser.id)) {
+      game.scores.set(pickedUser.id, { user: pickedUser, score: 0, correctCount: 0 });
+    }
+    return { ok: true, game: this.getQuizState(convId) };
+  }
+
+  revealQuizQuestion(conversationId) {
+    const convId = Number(conversationId);
+    const game = this.quizzes.get(convId);
+    if (!game || game.status !== 'question') return { ok: false, error: 'Không ở trạng thái chờ đáp án.' };
+
+    const q = game.questions[game.currentIndex];
+    const results = [];
+    for (const ans of game.answers.values()) {
+      const isCorrect = ans.optionIndex === q.correctIndex;
+      const gained = isCorrect ? 100 + Math.round(ans.remainingRatio * 50) : 0;
+      const entry = game.scores.get(ans.user.id) || { user: ans.user, score: 0, correctCount: 0 };
+      entry.user = ans.user;
+      entry.score += gained;
+      if (isCorrect) entry.correctCount += 1;
+      game.scores.set(ans.user.id, entry);
+      results.push({
+        user: ans.user,
+        optionIndex: ans.optionIndex,
+        isCorrect,
+        gained,
+      });
+    }
+    results.sort((a, b) => b.gained - a.gained);
+    game.status = 'reveal';
+    game.lastRoundResults = results;
+    this.scheduleQuizTimer(convId, game.revealSeconds * 1000, 'advance');
+    return { ok: true, game: this.getQuizState(convId), revealed: true };
+  }
+
+  advanceQuizInternal(conversationId) {
+    const convId = Number(conversationId);
+    const game = this.quizzes.get(convId);
+    if (!game) return { ok: false, error: 'Không tìm thấy ván Đố Vui.' };
+
+    if (game.status === 'question') {
+      return this.revealQuizQuestion(convId);
+    }
+    if (game.status === 'reveal') {
+      game.currentIndex += 1;
+      if (game.currentIndex >= game.questions.length) {
+        this.clearQuizTimer(convId);
+        game.status = 'finished';
+        game.deadlineMs = Date.now();
+        return { ok: true, justFinished: true, game: this.getQuizState(convId) };
+      }
+      game.status = 'question';
+      game.answers = new Map();
+      game.lastRoundResults = [];
+      this.scheduleQuizTimer(convId, game.questionSeconds * 1000, 'reveal');
+      return { ok: true, justFinished: false, game: this.getQuizState(convId) };
+    }
+    return { ok: false, error: 'Ván Đố Vui đã kết thúc.' };
+  }
+
+  advanceQuiz(conversationId) {
+    return this.advanceQuizInternal(conversationId);
+  }
+
+  closeQuiz(conversationId) {
+    const convId = Number(conversationId);
+    this.clearQuizTimer(convId);
+    this.quizzes.delete(convId);
+  }
+
+  getQuizState(conversationId) {
+    const g = this.quizzes.get(Number(conversationId));
+    if (!g) return null;
+    const leaderboard = Array.from(g.scores.values())
+      .map((entry) => ({
+        user: entry.user,
+        score: entry.score,
+        correctCount: entry.correctCount,
+      }))
+      .sort((a, b) => b.score - a.score || b.correctCount - a.correctCount);
+
+    let currentQuestion = null;
+    if (g.status !== 'finished' && g.questions[g.currentIndex]) {
+      const q = g.questions[g.currentIndex];
+      currentQuestion = {
+        id: q.id,
+        category: q.category,
+        question: q.question,
+        options: [...q.options],
+      };
+      // Only expose answer & explanation during reveal state
+      if (g.status === 'reveal') {
+        currentQuestion.correctIndex = q.correctIndex;
+        currentQuestion.explanation = q.explanation;
+      }
+    }
+
+    return {
+      status: g.status,
+      category: g.category,
+      questionSeconds: g.questionSeconds,
+      revealSeconds: g.revealSeconds,
+      currentIndex: g.currentIndex,
+      totalQuestions: g.questions.length,
+      currentQuestion,
+      hostUser: g.hostUser,
+      answeredUserIds: Array.from(g.answers.keys()),
+      answeredCount: g.answers.size,
+      lastRoundResults: g.status === 'reveal' ? g.lastRoundResults : [],
+      leaderboard,
+      deadlineMs: g.deadlineMs,
+      serverNowMs: Date.now(),
+      categories: QUIZ_CATEGORIES,
+    };
+  }
+
   getRoomActivities(conversationId) {
     const convId = Number(conversationId);
     return {
@@ -444,8 +1050,10 @@ class ActivityManager {
       caro: this.getCaroState(convId),
       boardActive: Boolean(this.boards.get(convId)?.active),
       stream: this.getStreamSummary(convId),
+      wordChain: this.getWordChainState(convId),
+      quiz: this.getQuizState(convId),
     };
   }
 }
 
-module.exports = { ActivityManager, parseYouTubeId, CARO_SIZE };
+module.exports = { ActivityManager, parseYouTubeId, CARO_SIZE, normalizeVietnameseWord };

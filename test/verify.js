@@ -15,6 +15,8 @@ process.env.DB_PATH = dbPath;
 process.env.UPLOADS_DIR = uploadsDir;
 process.env.PORT = '0';
 process.env.ALLOW_FAST_TTL = '1';
+process.env.ALLOW_FAST_GAME_TIMERS = '1';
+process.env.SKIP_OEMBED = '1';
 
 const { startServer } = require('../src/server');
 const { closeDb, toPgSql } = require('../src/db');
@@ -516,7 +518,7 @@ async function run() {
     assert.equal(mv2.poll.options[1].count, 1);
     assert.equal(mv2.poll.totalVotes, 2);
 
-    // 10g. Watch Together
+    // 10g. Watch Together & Music Playlist Queue
     const watchEvP = waitForEvent(s2, 'watch:state', 4000, (e) => e.conversationId === dmId && e.watch?.videoId === 'dQw4w9WgXcQ');
     const watchSet = await new Promise((resolve) =>
       s1.emit('watch:set-video', { conversationId: dmId, url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }, resolve)
@@ -529,9 +531,190 @@ async function run() {
     const watchSynced = await watchSyncP;
     assert.equal(Math.floor(watchSynced.watch.currentTime), 42);
 
+    // Enqueue 2 tracks while 1st is playing
+    const qAdd1 = await new Promise((resolve) =>
+      s2.emit('watch:queue-add', { conversationId: dmId, url: 'https://youtu.be/9bZkp7q19f0', title: 'Track Two' }, resolve)
+    );
+    assert.equal(qAdd1.ok, true);
+    assert.equal(qAdd1.autoStarted, false);
+    assert.equal(qAdd1.watch.queue.length, 1);
+    const qItem1Id = qAdd1.item.id;
+
+    const qAdd2 = await new Promise((resolve) =>
+      s1.emit('watch:queue-add', { conversationId: dmId, url: 'https://www.youtube.com/watch?v=3JZ_D3ELwOQ', title: 'Track Three' }, resolve)
+    );
+    assert.equal(qAdd2.ok, true);
+    assert.equal(qAdd2.watch.queue.length, 2);
+    const qItem2Id = qAdd2.item.id;
+
+    // Non-member rejected on queue-add
+    const badQueueAdd = await new Promise((resolve) =>
+      s3.emit('watch:queue-add', { conversationId: dmId, url: 'https://youtu.be/kJQP7kiw5Fk' }, resolve)
+    );
+    assert.equal(badQueueAdd.ok, false);
+
+    // Loop mode -> queue, then advance -> Track Two plays & old track wraps to back
+    const loopAck = await new Promise((resolve) =>
+      s1.emit('watch:loop', { conversationId: dmId, loopMode: 'queue' }, resolve)
+    );
+    assert.equal(loopAck.ok, true);
+    assert.equal(loopAck.watch.loopMode, 'queue');
+
+    const nextAck = await new Promise((resolve) =>
+      s1.emit('watch:next', { conversationId: dmId, expectedVideoId: 'dQw4w9WgXcQ', fromEnded: true }, resolve)
+    );
+    assert.equal(nextAck.ok, true);
+    assert.equal(nextAck.watch.videoId, '9bZkp7q19f0');
+    assert.equal(nextAck.watch.queue.length, 2);
+    assert.equal(nextAck.watch.queue[1].videoId, 'dQw4w9WgXcQ');
+
+    // Duplicate fromEnded with stale expectedVideoId must be ignored
+    const dupNext = await new Promise((resolve) =>
+      s2.emit('watch:next', { conversationId: dmId, expectedVideoId: 'dQw4w9WgXcQ', fromEnded: true }, resolve)
+    );
+    assert.equal(dupNext.ok, true);
+    assert.equal(dupNext.ignored, true);
+    assert.equal(dupNext.watch.videoId, '9bZkp7q19f0');
+
+    // Play specific item from queue (Track Three)
+    const playItemAck = await new Promise((resolve) =>
+      s2.emit('watch:queue-play', { conversationId: dmId, itemId: qItem2Id }, resolve)
+    );
+    assert.equal(playItemAck.ok, true);
+    assert.equal(playItemAck.watch.videoId, '3JZ_D3ELwOQ');
+
+    // Switch loop to 'one' and verify guard ignores instant fromEnded
+    const loopOneAck = await new Promise((resolve) =>
+      s1.emit('watch:loop', { conversationId: dmId, loopMode: 'one' }, resolve)
+    );
+    assert.equal(loopOneAck.watch.loopMode, 'one');
+    const instantEnd = await new Promise((resolve) =>
+      s1.emit('watch:next', { conversationId: dmId, expectedVideoId: '3JZ_D3ELwOQ', fromEnded: true }, resolve)
+    );
+    assert.equal(instantEnd.ignored, true);
+
+    // Clear queue & remove flow
+    const qAdd3 = await new Promise((resolve) =>
+      s1.emit('watch:queue-add', { conversationId: dmId, url: 'https://youtu.be/kJQP7kiw5Fk', title: 'Track Four' }, resolve)
+    );
+    const qRem = await new Promise((resolve) =>
+      s2.emit('watch:queue-remove', { conversationId: dmId, itemId: qAdd3.item.id }, resolve)
+    );
+    assert.equal(qRem.ok, true);
+    assert.ok(!qRem.watch.queue.some((x) => x.id === qAdd3.item.id));
+    assert.ok(qItem1Id);
+
+    const qClr = await new Promise((resolve) =>
+      s1.emit('watch:queue-clear', { conversationId: dmId }, resolve)
+    );
+    assert.equal(qClr.ok, true);
+    assert.equal(qClr.watch.queue.length, 0);
+
     const watchStopP = waitForEvent(s2, 'watch:state', 4000, (e) => e.conversationId === dmId && e.watch === null);
     s1.emit('watch:stop', { conversationId: dmId });
     await watchStopP;
+
+    // Queue-add when idle auto-starts playback
+    const autoQ = await new Promise((resolve) =>
+      s2.emit('watch:queue-add', { conversationId: dmId, url: 'https://youtu.be/dQw4w9WgXcQ', title: 'Auto Track' }, resolve)
+    );
+    assert.equal(autoQ.ok, true);
+    assert.equal(autoQ.autoStarted, true);
+    assert.equal(autoQ.watch.videoId, 'dQw4w9WgXcQ');
+    s1.emit('watch:stop', { conversationId: dmId });
+
+    // 10g-2. Word Chain (Nối Từ)
+    const wcStart = await new Promise((resolve) =>
+      s1.emit('wordchain:start', { conversationId: dmId, turnSeconds: 2, startWord: 'hoa hồng' }, resolve)
+    );
+    assert.equal(wcStart.ok, true);
+    assert.equal(wcStart.game.currentWord, 'hoa hồng');
+    assert.equal(wcStart.game.nextSyllable, 'hồng');
+
+    // Reroll works before any word is chained
+    const wcReroll = await new Promise((resolve) =>
+      s1.emit('wordchain:reroll', { conversationId: dmId }, resolve)
+    );
+    assert.equal(wcReroll.ok, true);
+    assert.notEqual(wcReroll.game.currentWord, 'hoa hồng');
+
+    // Reset with known starter for deterministic checks
+    const wcStart2 = await new Promise((resolve) =>
+      s1.emit('wordchain:start', { conversationId: dmId, turnSeconds: 2, startWord: 'cà phê' }, resolve)
+    );
+    assert.equal(wcStart2.ok, true);
+
+    // Invalid syllable count, duplicate syllable, wrong starting syllable rejected
+    assert.equal((await new Promise((r) => s1.emit('wordchain:submit', { conversationId: dmId, word: 'phê' }, r))).ok, false);
+    assert.equal((await new Promise((r) => s1.emit('wordchain:submit', { conversationId: dmId, word: 'phê phê' }, r))).ok, false);
+    assert.equal((await new Promise((r) => s1.emit('wordchain:submit', { conversationId: dmId, word: 'hoa sen' }, r))).ok, false);
+    assert.equal((await new Promise((r) => s3.emit('wordchain:submit', { conversationId: dmId, word: 'phê pha' }, r))).ok, false);
+
+    // Valid NFC word accepted; consecutive turn by same user rejected
+    const wcOk1 = await new Promise((r) => s1.emit('wordchain:submit', { conversationId: dmId, word: 'phê bình'.normalize('NFD') }, r));
+    assert.equal(wcOk1.ok, true);
+    assert.equal(wcOk1.game.currentWord, 'phê bình');
+    assert.equal(wcOk1.game.nextSyllable, 'bình');
+
+    const wcConsec = await new Promise((r) => s1.emit('wordchain:submit', { conversationId: dmId, word: 'bình minh' }, r));
+    assert.equal(wcConsec.ok, false);
+
+    // Duplicate word rejected
+    const wcDup = await new Promise((r) => s2.emit('wordchain:submit', { conversationId: dmId, word: 'cà phê' }, r));
+    assert.equal(wcDup.ok, false);
+
+    // Bob chains -> then wait for 2s timeout -> Bob wins with +3 bonus (total 4)
+    const wcTimeoutP = waitForEvent(s1, 'wordchain:state', 4500, (e) => e.conversationId === dmId && e.game?.status === 'finished');
+    const wcOk2 = await new Promise((r) => s2.emit('wordchain:submit', { conversationId: dmId, word: 'bình minh' }, r));
+    assert.equal(wcOk2.ok, true);
+    const wcTimedOut = await wcTimeoutP;
+    assert.equal(wcTimedOut.game.winner.id, r2.data.user.id);
+    const bobWcEntry = wcTimedOut.game.leaderboard.find((x) => x.user.id === r2.data.user.id);
+    assert.equal(bobWcEntry.score, 4);
+    s1.emit('wordchain:close', { conversationId: dmId });
+
+    // 10g-3. Quick Trivia Quiz (Đố Vui Nhanh)
+    const qzStart = await new Promise((resolve) =>
+      s1.emit('quiz:start', { conversationId: dmId, category: 'science', totalQuestions: 2, questionSeconds: 2 }, resolve)
+    );
+    assert.equal(qzStart.ok, true);
+    assert.equal(qzStart.game.status, 'question');
+    assert.equal(qzStart.game.totalQuestions, 2);
+    // CRITICAL: correctIndex & explanation must NOT leak during 'question'
+    assert.equal(qzStart.game.currentQuestion.correctIndex, undefined);
+    assert.equal(qzStart.game.currentQuestion.explanation, undefined);
+
+    // Answer & duplicate answer rejection
+    const qzAns1 = await new Promise((r) => s1.emit('quiz:answer', { conversationId: dmId, optionIndex: 1 }, r));
+    assert.equal(qzAns1.ok, true);
+    assert.equal(qzAns1.game.answeredCount, 1);
+    const qzDup = await new Promise((r) => s1.emit('quiz:answer', { conversationId: dmId, optionIndex: 0 }, r));
+    assert.equal(qzDup.ok, false);
+    const qzNonMem = await new Promise((r) => s3.emit('quiz:answer', { conversationId: dmId, optionIndex: 0 }, r));
+    assert.equal(qzNonMem.ok, false);
+
+    // Early reveal exposes correctIndex & explanation
+    const qzRev = await new Promise((r) => s1.emit('quiz:next', { conversationId: dmId }, r));
+    assert.equal(qzRev.ok, true);
+    assert.equal(qzRev.game.status, 'reveal');
+    assert.equal(typeof qzRev.game.currentQuestion.correctIndex, 'number');
+    assert.ok(qzRev.game.currentQuestion.explanation);
+
+    // Advance to Q2, then reveal, then finish -> podium & system message
+    const qzQ2 = await new Promise((r) => s1.emit('quiz:next', { conversationId: dmId }, r));
+    assert.equal(qzQ2.game.status, 'question');
+    assert.equal(qzQ2.game.currentIndex, 1);
+    assert.equal(qzQ2.game.currentQuestion.correctIndex, undefined);
+
+    await new Promise((r) => s2.emit('quiz:answer', { conversationId: dmId, optionIndex: 2 }, r));
+    await new Promise((r) => s1.emit('quiz:next', { conversationId: dmId }, r)); // reveal Q2
+
+    const qzSysP = waitForEvent(s2, 'message:new', 4000, (m) => m.conversationId === dmId && m.content.includes('Đố Vui kết thúc'));
+    const qzFin = await new Promise((r) => s1.emit('quiz:next', { conversationId: dmId }, r)); // finish
+    assert.equal(qzFin.ok, true);
+    assert.equal(qzFin.game.status, 'finished');
+    await qzSysP;
+    s1.emit('quiz:close', { conversationId: dmId });
 
     // 10h. Cờ Caro 15x15 (5-in-a-row win + reset)
     const caroStart = await new Promise((resolve) => s1.emit('caro:start', { conversationId: dmId }, resolve));
