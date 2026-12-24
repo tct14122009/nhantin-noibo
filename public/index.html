@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/css/style.css?v=7" />
+  <link rel="stylesheet" href="/css/style.css?v=8" />
 </head>
 <body>
   <!-- ========== AUTH VIEW ========== -->
@@ -312,6 +312,8 @@
         <div class="composer-wrap">
           <div id="mention-popover" class="mention-popover hidden"></div>
 
+          <div id="draft-preview-bar" class="draft-preview-bar hidden"></div>
+
           <div id="voice-record-bar" class="voice-record-bar hidden">
             <div class="voice-rec-left">
               <span class="rec-dot"></span>
@@ -319,7 +321,8 @@
             </div>
             <div class="voice-rec-actions">
               <button type="button" id="voice-cancel-btn" class="btn btn-outline btn-sm">Hủy</button>
-              <button type="button" id="voice-send-btn" class="btn btn-primary btn-sm">Gửi thoại</button>
+              <button type="button" id="voice-preview-btn" class="btn btn-soft btn-sm">Nghe lại</button>
+              <button type="button" id="voice-send-btn" class="btn btn-primary btn-sm">Gửi luôn</button>
             </div>
           </div>
 
@@ -394,7 +397,7 @@
             <textarea
               id="message-input"
               rows="1"
-              placeholder="Nhập tin nhắn... (@ để tag tên, Enter để gửi)"
+              placeholder="Nhập tin nhắn... (@ để tag)"
             ></textarea>
 
             <button type="button" id="voice-btn" class="icon-btn" title="Ghi âm tin nhắn thoại" aria-label="Ghi âm tin nhắn thoại">
@@ -819,9 +822,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/js/stickers.js?v=7"></script>
-  <script src="/js/call.js?v=7"></script>
-  <script src="/js/activities.js?v=7"></script>
-  <script src="/js/app.js?v=7"></script>
+  <script src="/js/stickers.js?v=8"></script>
+  <script src="/js/call.js?v=8"></script>
+  <script src="/js/activities.js?v=8"></script>
+  <script src="/js/app.js?v=8"></script>
 </body>
 </html>

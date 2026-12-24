@@ -47,6 +47,9 @@
     customStickers: [],
     stickerPackId: 'friends',
     stickerFloatMode: false,
+    pendingAttachment: null, // { file, kind: 'image'|'audio'|'file', objectUrl, name, size }
+    draftYouTubeDismissedId: '',
+    isSendingDraft: false,
     notifEnabled: localStorage.getItem('tuhop_notif') !== 'off',
     onlineUserIds: new Set(),
     typingByConv: new Map(), // convId -> Map<userId, displayName>
@@ -359,6 +362,7 @@
 
   function logout(message) {
     cancelVoiceRecording();
+    clearPendingAttachment();
     if (callManager?.isInCall()) callManager.leaveCall();
     if (activityManager?.streamRole === 'host') activityManager.stopBroadcast();
     else activityManager?.cleanupStreamLocal();
@@ -926,6 +930,8 @@
     $('msg-search-input').value = '';
     hideReplyPreview();
     hideMentionPopover();
+    clearPendingAttachment();
+    state.draftYouTubeDismissedId = '';
 
     $('empty-state').classList.add('hidden');
     $('chat-active').classList.remove('hidden');
@@ -1409,6 +1415,12 @@
         img.src = msg.fileUrl;
         img.alt = msg.fileName || 'Hình ảnh';
         img.loading = 'lazy';
+        img.addEventListener('load', () => {
+          const stream = $('message-stream');
+          if (stream && (isSelf || stream.scrollHeight - stream.scrollTop - stream.clientHeight < 360)) {
+            scrollToBottom();
+          }
+        });
         img.addEventListener('click', () => openLightbox(msg.fileUrl, msg.fileName));
         bubble.appendChild(img);
         if (msg.content) {
@@ -1679,10 +1691,216 @@
     $('reply-preview').classList.add('hidden');
   }
 
-  function sendTextMessage() {
-    if (!state.activeConvId || !state.socket) return;
+  function classifyAttachmentKind(file) {
+    const type = String(file?.type || '').toLowerCase();
+    const name = String(file?.name || '').toLowerCase();
+    if (type.startsWith('image/') && /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(name || '.png')) {
+      return 'image';
+    }
+    if (type.startsWith('image/') && !name.includes('.')) return 'image';
+    if (type.startsWith('audio/') || /\.(webm|ogg|mp3|m4a|wav|opus)$/i.test(name)) {
+      return 'audio';
+    }
+    return 'file';
+  }
+
+  function stageAttachment(file) {
+    if (!file || !state.activeConvId) return;
+    if (file.size > 15 * 1024 * 1024) {
+      showToast('Tệp vượt quá giới hạn 15MB.', true);
+      return;
+    }
+    clearPendingAttachment();
+    const kind = classifyAttachmentKind(file);
+    const objectUrl = kind === 'image' || kind === 'audio' ? URL.createObjectURL(file) : '';
+    state.pendingAttachment = {
+      file,
+      kind,
+      objectUrl,
+      name: file.name || (kind === 'audio' ? 'Tin nhắn thoại' : kind === 'image' ? 'Hình ảnh' : 'Tệp đính kèm'),
+      size: file.size || 0,
+    };
+    renderDraftPreview();
+    $('message-input')?.focus();
+  }
+
+  function clearPendingAttachment() {
+    if (state.pendingAttachment?.objectUrl) {
+      try { URL.revokeObjectURL(state.pendingAttachment.objectUrl); } catch { /* ignore */ }
+    }
+    state.pendingAttachment = null;
+    renderDraftPreview();
+  }
+
+  function findFirstYouTubeInText(text) {
+    const matches = String(text || '').match(/https?:\/\/[^\s<>]+/g) || [];
+    for (const raw of matches) {
+      const id = window.parseYouTubeIdClient?.(raw);
+      if (id) return { id, url: raw };
+    }
+    return null;
+  }
+
+  function renderDraftPreview() {
+    const bar = $('draft-preview-bar');
+    if (!bar) return;
+    bar.innerHTML = '';
+
+    const att = state.pendingAttachment;
+    if (att) {
+      const main = document.createElement('div');
+      main.className = 'draft-main';
+
+      if (att.kind === 'image' && att.objectUrl) {
+        const thumbBtn = document.createElement('button');
+        thumbBtn.type = 'button';
+        thumbBtn.className = 'draft-thumb-btn';
+        thumbBtn.title = 'Bấm để phóng to xem trước';
+        const img = document.createElement('img');
+        img.src = att.objectUrl;
+        img.alt = att.name;
+        thumbBtn.appendChild(img);
+        thumbBtn.addEventListener('click', () => openLightbox(att.objectUrl, att.name));
+        main.appendChild(thumbBtn);
+
+        const meta = document.createElement('div');
+        meta.className = 'draft-meta';
+        const title = document.createElement('span');
+        title.className = 'draft-title';
+        title.textContent = att.name;
+        const sub = document.createElement('span');
+        sub.className = 'draft-sub';
+        sub.textContent = `${formatFileSize(att.size)} · Nhập chú thích (tùy chọn) rồi bấm Gửi`;
+        meta.appendChild(title);
+        meta.appendChild(sub);
+        main.appendChild(meta);
+      } else if (att.kind === 'audio' && att.objectUrl) {
+        const wrap = document.createElement('div');
+        wrap.className = 'draft-audio-wrap';
+        const icon = document.createElement('span');
+        icon.textContent = '🎙️';
+        const audio = document.createElement('audio');
+        audio.controls = true;
+        audio.preload = 'metadata';
+        audio.src = att.objectUrl;
+        const reRecBtn = document.createElement('button');
+        reRecBtn.type = 'button';
+        reRecBtn.className = 'btn btn-outline btn-sm';
+        reRecBtn.textContent = 'Ghi lại';
+        reRecBtn.addEventListener('click', () => {
+          clearPendingAttachment();
+          startVoiceRecording();
+        });
+        wrap.appendChild(icon);
+        wrap.appendChild(audio);
+        wrap.appendChild(reRecBtn);
+        main.appendChild(wrap);
+      } else {
+        const icon = document.createElement('div');
+        icon.className = 'draft-file-icon';
+        icon.textContent = '📄';
+        main.appendChild(icon);
+
+        const meta = document.createElement('div');
+        meta.className = 'draft-meta';
+        const title = document.createElement('span');
+        title.className = 'draft-title';
+        title.textContent = att.name;
+        const sub = document.createElement('span');
+        sub.className = 'draft-sub';
+        sub.textContent = `${formatFileSize(att.size)} · Sẵn sàng gửi (thêm chú thích nếu muốn)`;
+        meta.appendChild(title);
+        meta.appendChild(sub);
+        main.appendChild(meta);
+      }
+
+      const acts = document.createElement('div');
+      acts.className = 'draft-actions';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'icon-btn';
+      cancelBtn.title = 'Hủy tệp đính kèm';
+      cancelBtn.setAttribute('aria-label', 'Hủy tệp đính kèm');
+      cancelBtn.textContent = '×';
+      cancelBtn.addEventListener('click', clearPendingAttachment);
+      acts.appendChild(cancelBtn);
+
+      bar.appendChild(main);
+      bar.appendChild(acts);
+      bar.classList.remove('hidden');
+      return;
+    }
+
+    // Live YouTube URL preview chip while typing
+    const textVal = $('message-input')?.value || '';
+    const yt = findFirstYouTubeInText(textVal);
+    if (yt && yt.id !== state.draftYouTubeDismissedId) {
+      const main = document.createElement('div');
+      main.className = 'draft-main';
+      const img = document.createElement('img');
+      img.className = 'draft-yt-thumb';
+      img.src = `https://img.youtube.com/vi/${encodeURIComponent(yt.id)}/mqdefault.jpg`;
+      img.alt = 'Xem trước video YouTube';
+      const meta = document.createElement('div');
+      meta.className = 'draft-meta';
+      const title = document.createElement('span');
+      title.className = 'draft-title';
+      title.textContent = 'Xem trước video YouTube';
+      const sub = document.createElement('span');
+      sub.className = 'draft-sub';
+      sub.textContent = yt.url;
+      meta.appendChild(title);
+      meta.appendChild(sub);
+      main.appendChild(img);
+      main.appendChild(meta);
+
+      const dismissBtn = document.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'icon-btn';
+      dismissBtn.title = 'Ẩn xem trước';
+      dismissBtn.textContent = '×';
+      dismissBtn.addEventListener('click', () => {
+        state.draftYouTubeDismissedId = yt.id;
+        renderDraftPreview();
+      });
+
+      bar.appendChild(main);
+      bar.appendChild(dismissBtn);
+      bar.classList.remove('hidden');
+      return;
+    }
+
+    bar.classList.add('hidden');
+  }
+
+  async function sendTextMessage() {
+    if (!state.activeConvId || !state.socket || state.isSendingDraft) return;
     const input = $('message-input');
     const content = input.value.trim();
+
+    // Send staged image / audio / file (with optional caption)
+    if (state.pendingAttachment) {
+      const att = state.pendingAttachment;
+      state.isSendingDraft = true;
+      $('send-btn').disabled = true;
+      try {
+        const ok = await uploadAndSendFile(att.file, content);
+        if (ok) {
+          input.value = '';
+          input.style.height = 'auto';
+          state.draftYouTubeDismissedId = '';
+          clearPendingAttachment();
+          hideReplyPreview();
+          hideMentionPopover();
+          stopTyping();
+        }
+      } finally {
+        state.isSendingDraft = false;
+        $('send-btn').disabled = false;
+      }
+      return;
+    }
+
     if (!content) return;
 
     const payload = {
@@ -1695,6 +1913,8 @@
 
     input.value = '';
     input.style.height = 'auto';
+    state.draftYouTubeDismissedId = '';
+    renderDraftPreview();
     hideReplyPreview();
     hideMentionPopover();
     stopTyping();
@@ -1877,34 +2097,40 @@
   }
 
   async function uploadAndSendFile(file, caption = '') {
-    if (!file || !state.activeConvId || !state.socket) return;
+    if (!file || !state.activeConvId || !state.socket) return false;
     if (file.size > 15 * 1024 * 1024) {
       showToast('Tệp vượt quá giới hạn 15MB.', true);
-      return;
+      return false;
     }
     const form = new FormData();
     form.append('file', file);
     try {
       const uploaded = await api('/api/upload', { method: 'POST', body: form });
-      state.socket.emit(
-        'message:send',
-        {
-          conversationId: state.activeConvId,
-          msgType: uploaded.msgType,
-          content: caption,
-          fileUrl: uploaded.url,
-          fileName: uploaded.fileName,
-          fileSize: uploaded.fileSize,
-          replyToId: state.replyTo?.id || null,
-          ttlSeconds: state.messageTtlSeconds || 0,
-        },
-        (res) => {
-          if (!res?.ok) showToast(res?.error || 'Gửi tệp thất bại.', true);
-        }
-      );
+      const ack = await new Promise((resolve) => {
+        state.socket.emit(
+          'message:send',
+          {
+            conversationId: state.activeConvId,
+            msgType: uploaded.msgType,
+            content: caption,
+            fileUrl: uploaded.url,
+            fileName: uploaded.fileName,
+            fileSize: uploaded.fileSize,
+            replyToId: state.replyTo?.id || null,
+            ttlSeconds: state.messageTtlSeconds || 0,
+          },
+          resolve
+        );
+      });
+      if (!ack?.ok) {
+        showToast(ack?.error || 'Gửi tệp thất bại.', true);
+        return false;
+      }
       hideReplyPreview();
+      return true;
     } catch (err) {
       showToast(err.message, true);
+      return false;
     }
   }
 
@@ -1961,7 +2187,7 @@
     $('voice-record-bar').classList.add('hidden');
   }
 
-  function finishAndSendVoice() {
+  function finishAndSendVoice(previewOnly = false) {
     if (!mediaRecorder) return;
     const mr = mediaRecorder;
     const mime = mr.mimeType || 'audio/webm';
@@ -1982,7 +2208,11 @@
         return;
       }
       const file = new File([blob], `thoai-${Date.now()}.${ext}`, { type: mime });
-      await uploadAndSendFile(file);
+      if (previewOnly) {
+        stageAttachment(file);
+      } else {
+        await uploadAndSendFile(file);
+      }
     };
     mr.stop();
   }
@@ -3105,12 +3335,13 @@
     });
     $('voice-btn').addEventListener('click', startVoiceRecording);
     $('voice-cancel-btn').addEventListener('click', cancelVoiceRecording);
-    $('voice-send-btn').addEventListener('click', finishAndSendVoice);
+    $('voice-preview-btn').addEventListener('click', () => finishAndSendVoice(true));
+    $('voice-send-btn').addEventListener('click', () => finishAndSendVoice(false));
 
     $('attach-btn').addEventListener('click', () => $('file-input').click());
     $('file-input').addEventListener('change', (e) => {
       const file = e.target.files?.[0];
-      if (file) uploadAndSendFile(file);
+      if (file) stageAttachment(file);
       e.target.value = '';
     });
 
@@ -3149,6 +3380,7 @@
       input.style.height = `${Math.min(input.scrollHeight, 130)}px`;
       if (input.value.trim()) emitTyping();
       updateMentionSuggestions();
+      renderDraftPreview();
     });
     input.addEventListener('paste', (e) => {
       const items = e.clipboardData?.items || [];
@@ -3157,7 +3389,7 @@
           const file = item.getAsFile();
           if (file) {
             e.preventDefault();
-            uploadAndSendFile(file);
+            stageAttachment(file);
             break;
           }
         }
@@ -3170,7 +3402,7 @@
     streamEl.addEventListener('drop', (e) => {
       e.preventDefault();
       const file = e.dataTransfer?.files?.[0];
-      if (file) uploadAndSendFile(file);
+      if (file) stageAttachment(file);
     });
 
     // Emoji & Sticker popovers

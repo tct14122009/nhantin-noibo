@@ -10,7 +10,7 @@
 - **Nhắn tin 1-1 & Nhóm chat**
   - Tự động tham gia **Phòng Chung** ngay khi đăng ký.
   - Tạo nhóm mới, đổi tên nhóm, thêm/mời thành viên ra khỏi nhóm, rời nhóm, **đặt biệt danh** riêng trong từng cuộc trò chuyện.
-  - Gửi ảnh (kéo thả, dán từ clipboard hoặc chọn tệp), tệp đính kèm (tối đa 15MB), **tin nhắn thoại** (ghi âm trực tiếp), và **kho 28 Sticker tiếng Việt** (3 bộ: *Hội bạn*, *Cảm xúc*, *Ăn chơi*), hỗ trợ **tạo sticker meme từ ảnh riêng** và **chế độ Thả bay** khắp màn hình chat & cuộc gọi.
+  - Gửi ảnh (kéo thả, dán từ clipboard hoặc chọn tệp), tệp đính kèm (tối đa 15MB), **tin nhắn thoại** (ghi âm trực tiếp), hỗ trợ **xem trước khi gửi** (xem ảnh/chú thích, nghe lại bản ghi âm, xem trước link YouTube trước khi bấm Gửi), và **kho 28 Sticker tiếng Việt** (3 bộ: *Hội bạn*, *Cảm xúc*, *Ăn chơi*), hỗ trợ **tạo sticker meme từ ảnh riêng** và **chế độ Thả bay** khắp màn hình chat & cuộc gọi.
   - **Tạo bình chọn (Poll)** (chọn 1 hoặc nhiều đáp án), **ghim tin nhắn**, **sửa tin nhắn đã gửi**, **tag `@username`** có gợi ý tự động, **trạng thái Đã xem** bằng avatar nhỏ, và **xem trước link YouTube** ngay trong khung chat.
   - **Tin nhắn tự hủy**: hẹn giờ tự xóa (10s / 30s / 1 phút / 5 phút) ngay trên khung nhập tin nhắn, đếm ngược trực tiếp và tự xóa vĩnh viễn trên server.
   - **Chủ đề màu sắc & hình nền riêng cho từng phòng chat**: 6 tông màu chủ đề, 4 họa tiết nền có sẵn hoặc tải ảnh nền riêng — đồng bộ trực tiếp cho cả phòng.
