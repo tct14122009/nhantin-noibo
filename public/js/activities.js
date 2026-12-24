@@ -1,6 +1,12 @@
 /* Group 3 Activities Manager: Watch Together, Cờ Caro 15x15, Shared Whiteboard */
 (() => {
   const BOARD_COLORS = ['#1C1917', '#DC4C3E', '#0F766E', '#1D4ED8', '#D97706', '#DB2777', '#16A34A'];
+const STREAM_ICE_CONFIG = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ],
+};
 
   function parseYouTubeIdClient(input) {
     const raw = String(input || '').trim();
@@ -84,6 +90,16 @@
       this.isEraser = false;
       this.cachedStrokes = [];
 
+      // Go Live Screen / Browser Broadcast
+      this.streamConvId = null;
+      this.streamRole = null; // 'host' | 'viewer' | null
+      this.localBroadcastStream = null;
+      this.hostPeerMap = new Map(); // viewerSocketId -> { pc, pendingCandidates: [] }
+      this.viewerPc = null;
+      this.viewerHostSocketId = null;
+      this.viewerPendingCandidates = [];
+      this.viewerNeedsUnmute = false;
+
       this.bindUI();
     }
 
@@ -91,10 +107,25 @@
       this.elPanel = document.getElementById('activity-panel');
       this.elTabs = document.querySelectorAll('.act-tab');
       this.elViews = {
+        stream: document.getElementById('act-view-stream'),
         watch: document.getElementById('act-view-watch'),
         caro: document.getElementById('act-view-caro'),
         draw: document.getElementById('act-view-draw'),
       };
+
+      this.elStreamStartForm = document.getElementById('stream-start-form');
+      this.elStreamTitleInput = document.getElementById('stream-title-input');
+      this.elStreamTip = document.getElementById('stream-tip');
+      this.elStreamLiveBar = document.getElementById('stream-live-bar');
+      this.elStreamMeta = document.getElementById('stream-meta');
+      this.elStreamJoinBtn = document.getElementById('stream-join-btn');
+      this.elStreamUnmuteBtn = document.getElementById('stream-unmute-btn');
+      this.elStreamFullscreenBtn = document.getElementById('stream-fullscreen-btn');
+      this.elStreamSwitchBtn = document.getElementById('stream-switch-btn');
+      this.elStreamLeaveBtn = document.getElementById('stream-leave-btn');
+      this.elStreamStopBtn = document.getElementById('stream-stop-btn');
+      this.elStreamVideo = document.getElementById('stream-video');
+      this.elStreamEmpty = document.getElementById('stream-empty');
 
       this.elWatchInput = document.getElementById('watch-url-input');
       this.elWatchMeta = document.getElementById('watch-meta');
@@ -192,6 +223,35 @@
         this.hidePanel();
       });
       document.getElementById('draw-send-btn').addEventListener('click', () => this.sendCanvasToChat());
+
+      // Go Live Screen Broadcast controls
+      this.elStreamStartForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        this.startBroadcast(this.elStreamTitleInput.value.trim());
+      });
+      this.elStreamJoinBtn.addEventListener('click', () => {
+        const convId = this.getActiveConvId();
+        if (convId) this.joinBroadcast(convId);
+      });
+      this.elStreamSwitchBtn.addEventListener('click', () => this.switchBroadcastSource());
+      this.elStreamStopBtn.addEventListener('click', () => this.stopBroadcast());
+      this.elStreamLeaveBtn.addEventListener('click', () => this.leaveBroadcast());
+      this.elStreamUnmuteBtn.addEventListener('click', () => {
+        this.elStreamVideo.muted = false;
+        this.viewerNeedsUnmute = false;
+        this.elStreamVideo.play().catch(() => {});
+        this.elStreamUnmuteBtn.classList.add('hidden');
+      });
+      this.elStreamFullscreenBtn.addEventListener('click', () => {
+        const stage = document.getElementById('stream-stage');
+        if (document.fullscreenElement) {
+          document.exitFullscreen?.().catch(() => {});
+        } else {
+          stage?.requestFullscreen?.().catch(() => {
+            this.elStreamVideo.requestFullscreen?.().catch(() => {});
+          });
+        }
+      });
 
       this.bindCanvasEvents();
     }
@@ -297,11 +357,19 @@
         watch: summary.watch || null,
         caro: summary.caro || null,
         boardActive: Boolean(summary.boardActive),
+        stream: summary.stream || null,
       });
     }
 
     getSummary(convId) {
-      return this.roomStates.get(Number(convId)) || { watch: null, caro: null, boardActive: false };
+      return (
+        this.roomStates.get(Number(convId)) || {
+          watch: null,
+          caro: null,
+          boardActive: false,
+          stream: null,
+        }
+      );
     }
 
     openWithVideo(url) {
@@ -336,7 +404,9 @@
           watch: res.watch || null,
           caro: res.caro || null,
           boardActive: Boolean(res.board?.active),
+          stream: res.stream || null,
         });
+        if (tab === 'stream') this.renderStreamView(res.stream);
         if (tab === 'watch') this.applyWatchState(res.watch);
         if (tab === 'caro') this.renderCaro(res.caro);
         if (tab === 'draw') {
@@ -411,6 +481,401 @@
       if (Number(conversationId) !== this.getActiveConvId()) return;
       this.cachedStrokes = [];
       this.clearCanvasSurface();
+    }
+
+    // ---------- Go Live Screen / Browser Broadcast ----------
+    openStreamAndAutoJoin() {
+      const convId = this.getActiveConvId();
+      if (!convId) return;
+      this.openTab('stream');
+      const sum = this.getSummary(convId);
+      if (sum.stream && this.streamRole === null) {
+        this.joinBroadcast(convId);
+      }
+    }
+
+    async startBroadcast(title = '') {
+      const convId = this.getActiveConvId();
+      const socket = this.getSocket();
+      if (!convId || !socket) return;
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        this.showToast(
+          'Thiết bị hoặc trình duyệt này không hỗ trợ chiếu màn hình (cần Chrome/Edge máy tính qua HTTPS hoặc localhost).',
+          true
+        );
+        return;
+      }
+
+      try {
+        const displayStream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 30, max: 60 } },
+          audio: true,
+        });
+
+        this.cleanupStreamLocal();
+        this.localBroadcastStream = displayStream;
+        this.streamConvId = convId;
+        this.streamRole = 'host';
+
+        const videoTrack = displayStream.getVideoTracks()[0];
+        if (videoTrack) {
+          videoTrack.onended = () => {
+            if (this.streamRole === 'host' && this.streamConvId === convId) {
+              this.stopBroadcast();
+            }
+          };
+        }
+
+        this.elStreamVideo.srcObject = displayStream;
+        this.elStreamVideo.muted = true; // Host mutes local preview to prevent echo
+        this.elStreamVideo.classList.add('visible');
+        this.elStreamEmpty.classList.add('hidden');
+        this.elStreamVideo.play().catch(() => {});
+
+        socket.emit('stream:start', { conversationId: convId, title }, (res) => {
+          if (!res?.ok) {
+            this.showToast(res?.error || 'Không thể bắt đầu chiếu.', true);
+            this.cleanupStreamLocal();
+            this.renderStreamView(this.getSummary(convId).stream);
+            return;
+          }
+          const cur = this.getSummary(convId);
+          cur.stream = res.stream;
+          this.roomStates.set(convId, cur);
+          this.elStreamTitleInput.value = '';
+          this.renderStreamView(res.stream);
+          this.onStateChange?.();
+        });
+      } catch {
+        // User cancelled screen picker
+      }
+    }
+
+    async switchBroadcastSource() {
+      if (this.streamRole !== 'host' || !this.streamConvId) return;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) return;
+      try {
+        const nextStream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 30, max: 60 } },
+          audio: true,
+        });
+        const oldStream = this.localBroadcastStream;
+        this.localBroadcastStream = nextStream;
+
+        const nextVideo = nextStream.getVideoTracks()[0] || null;
+        const nextAudio = nextStream.getAudioTracks()[0] || null;
+        if (nextVideo) {
+          nextVideo.onended = () => {
+            if (this.streamRole === 'host') this.stopBroadcast();
+          };
+        }
+
+        for (const entry of this.hostPeerMap.values()) {
+          const senders = entry.pc.getSenders();
+          const vSender = senders.find((s) => s.track && s.track.kind === 'video');
+          if (vSender && nextVideo) await vSender.replaceTrack(nextVideo).catch(() => {});
+          const aSender = senders.find((s) => s.track && s.track.kind === 'audio');
+          if (aSender) {
+            await aSender.replaceTrack(nextAudio).catch(() => {});
+          } else if (nextAudio) {
+            entry.pc.addTrack(nextAudio, nextStream);
+            const offer = await entry.pc.createOffer();
+            await entry.pc.setLocalDescription(offer);
+            this.getSocket()?.emit('stream:offer', {
+              conversationId: this.streamConvId,
+              targetSocketId: entry.viewerSocketId,
+              offer,
+            });
+          }
+        }
+
+        if (oldStream) oldStream.getTracks().forEach((t) => t.stop());
+        this.elStreamVideo.srcObject = nextStream;
+        this.elStreamVideo.play().catch(() => {});
+      } catch {
+        // User cancelled
+      }
+    }
+
+    stopBroadcast() {
+      const convId = this.streamConvId;
+      if (convId !== null) {
+        this.getSocket()?.emit('stream:leave', { conversationId: convId });
+      }
+      this.cleanupStreamLocal();
+      const active = this.getActiveConvId();
+      if (active) this.renderStreamView(this.getSummary(active).stream);
+      this.onStateChange?.();
+    }
+
+    joinBroadcast(convId) {
+      const socket = this.getSocket();
+      if (!socket) return;
+      if (this.streamRole === 'host' && this.streamConvId === Number(convId)) return;
+
+      this.cleanupStreamLocal();
+      this.streamConvId = Number(convId);
+      this.streamRole = 'viewer';
+
+      socket.emit('stream:join', { conversationId: this.streamConvId }, (res) => {
+        if (!res?.ok) {
+          this.showToast(res?.error || 'Không thể xem buổi chiếu.', true);
+          this.cleanupStreamLocal();
+          this.renderStreamView(null);
+          return;
+        }
+        const cur = this.getSummary(this.streamConvId);
+        cur.stream = res.stream;
+        this.roomStates.set(this.streamConvId, cur);
+        this.renderStreamView(res.stream);
+        this.onStateChange?.();
+      });
+    }
+
+    leaveBroadcast() {
+      const convId = this.streamConvId;
+      if (convId !== null) {
+        this.getSocket()?.emit('stream:leave', { conversationId: convId });
+      }
+      this.cleanupStreamLocal();
+      const active = this.getActiveConvId();
+      if (active) this.renderStreamView(this.getSummary(active).stream);
+      this.onStateChange?.();
+    }
+
+    cleanupStreamLocal() {
+      for (const entry of this.hostPeerMap.values()) {
+        try { entry.pc.close(); } catch { /* ignore */ }
+      }
+      this.hostPeerMap.clear();
+
+      if (this.viewerPc) {
+        try { this.viewerPc.close(); } catch { /* ignore */ }
+        this.viewerPc = null;
+      }
+      this.viewerHostSocketId = null;
+      this.viewerPendingCandidates = [];
+      this.viewerNeedsUnmute = false;
+
+      if (this.localBroadcastStream) {
+        this.localBroadcastStream.getTracks().forEach((t) => t.stop());
+        this.localBroadcastStream = null;
+      }
+
+      this.elStreamVideo.srcObject = null;
+      this.elStreamVideo.classList.remove('visible');
+      this.elStreamEmpty.classList.remove('hidden');
+      this.elStreamUnmuteBtn.classList.add('hidden');
+      this.streamRole = null;
+      this.streamConvId = null;
+    }
+
+    handleStreamState({ conversationId, stream }) {
+      const cid = Number(conversationId);
+      const cur = this.getSummary(cid);
+      cur.stream = stream || null;
+      this.roomStates.set(cid, cur);
+      if (cid === this.getActiveConvId() && this.isOpen && this.currentTab === 'stream') {
+        this.renderStreamView(stream);
+      }
+      this.onStateChange?.();
+    }
+
+    async handleStreamViewerJoined({ conversationId, viewerSocketId }) {
+      if (this.streamRole !== 'host' || this.streamConvId !== Number(conversationId)) return;
+      if (!this.localBroadcastStream) return;
+
+      const pc = new RTCPeerConnection(STREAM_ICE_CONFIG);
+      const entry = { pc, viewerSocketId, pendingCandidates: [] };
+      this.hostPeerMap.set(viewerSocketId, entry);
+
+      for (const track of this.localBroadcastStream.getTracks()) {
+        pc.addTrack(track, this.localBroadcastStream);
+      }
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) {
+          this.getSocket()?.emit('stream:ice-candidate', {
+            conversationId: this.streamConvId,
+            targetSocketId: viewerSocketId,
+            candidate: e.candidate,
+          });
+        }
+      };
+
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        this.getSocket()?.emit('stream:offer', {
+          conversationId: this.streamConvId,
+          targetSocketId: viewerSocketId,
+          offer,
+        });
+      } catch (err) {
+        console.error('Stream host offer error:', err);
+      }
+    }
+
+    async handleStreamOffer({ conversationId, fromSocketId, offer }) {
+      if (this.streamRole !== 'viewer' || this.streamConvId !== Number(conversationId) || !offer) return;
+      if (this.viewerPc) {
+        try { this.viewerPc.close(); } catch { /* ignore */ }
+      }
+
+      this.viewerHostSocketId = fromSocketId;
+      const pc = new RTCPeerConnection(STREAM_ICE_CONFIG);
+      this.viewerPc = pc;
+      const remoteStream = new MediaStream();
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) {
+          this.getSocket()?.emit('stream:ice-candidate', {
+            conversationId: this.streamConvId,
+            targetSocketId: fromSocketId,
+            candidate: e.candidate,
+          });
+        }
+      };
+
+      pc.ontrack = (e) => {
+        if (e.streams && e.streams[0]) {
+          this.elStreamVideo.srcObject = e.streams[0];
+        } else if (e.track) {
+          remoteStream.addTrack(e.track);
+          this.elStreamVideo.srcObject = remoteStream;
+        }
+        this.elStreamVideo.classList.add('visible');
+        this.elStreamEmpty.classList.add('hidden');
+        this.elStreamVideo.muted = false;
+        const playP = this.elStreamVideo.play();
+        if (playP && typeof playP.catch === 'function') {
+          playP.catch(() => {
+            // Autoplay blocked with audio -> mute and show obvious unmute button
+            this.elStreamVideo.muted = true;
+            this.viewerNeedsUnmute = true;
+            this.elStreamUnmuteBtn.classList.remove('hidden');
+            this.elStreamVideo.play().catch(() => {});
+          });
+        }
+      };
+
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(offer));
+        while (this.viewerPendingCandidates.length > 0) {
+          const c = this.viewerPendingCandidates.shift();
+          await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+        }
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        this.getSocket()?.emit('stream:answer', {
+          conversationId: this.streamConvId,
+          targetSocketId: fromSocketId,
+          answer,
+        });
+      } catch (err) {
+        console.error('Stream viewer offer handling error:', err);
+      }
+    }
+
+    async handleStreamAnswer({ conversationId, fromSocketId, answer }) {
+      if (this.streamRole !== 'host' || this.streamConvId !== Number(conversationId) || !answer) return;
+      const entry = this.hostPeerMap.get(fromSocketId);
+      if (!entry) return;
+      try {
+        await entry.pc.setRemoteDescription(new RTCSessionDescription(answer));
+        while (entry.pendingCandidates.length > 0) {
+          const c = entry.pendingCandidates.shift();
+          await entry.pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+        }
+      } catch (err) {
+        console.error('Stream host answer error:', err);
+      }
+    }
+
+    async handleStreamIceCandidate({ conversationId, fromSocketId, candidate }) {
+      if (this.streamConvId !== Number(conversationId) || !candidate) return;
+      if (this.streamRole === 'host') {
+        const entry = this.hostPeerMap.get(fromSocketId);
+        if (!entry) return;
+        if (entry.pc.remoteDescription && entry.pc.remoteDescription.type) {
+          await entry.pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
+        } else {
+          entry.pendingCandidates.push(candidate);
+        }
+      } else if (this.streamRole === 'viewer' && this.viewerPc) {
+        if (this.viewerPc.remoteDescription && this.viewerPc.remoteDescription.type) {
+          await this.viewerPc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
+        } else {
+          this.viewerPendingCandidates.push(candidate);
+        }
+      }
+    }
+
+    handleStreamViewerLeft({ conversationId, viewerSocketId }) {
+      if (this.streamRole !== 'host' || this.streamConvId !== Number(conversationId)) return;
+      const entry = this.hostPeerMap.get(viewerSocketId);
+      if (entry) {
+        try { entry.pc.close(); } catch { /* ignore */ }
+        this.hostPeerMap.delete(viewerSocketId);
+      }
+    }
+
+    handleStreamEnded({ conversationId, reason }) {
+      const cid = Number(conversationId);
+      const cur = this.getSummary(cid);
+      cur.stream = null;
+      this.roomStates.set(cid, cur);
+      if (this.streamConvId === cid) {
+        this.cleanupStreamLocal();
+        if (reason === 'replaced') {
+          this.showToast('Một thành viên khác đã bắt đầu buổi chiếu mới.');
+        } else {
+          this.showToast('Buổi chiếu màn hình đã kết thúc.');
+        }
+      }
+      if (cid === this.getActiveConvId() && this.isOpen && this.currentTab === 'stream') {
+        this.renderStreamView(null);
+      }
+      this.onStateChange?.();
+    }
+
+    renderStreamView(stream) {
+      const isHostHere = this.streamRole === 'host' && this.streamConvId === this.getActiveConvId();
+      const isViewerHere = this.streamRole === 'viewer' && this.streamConvId === this.getActiveConvId();
+
+      if (!stream && !isHostHere) {
+        this.elStreamStartForm.classList.remove('hidden');
+        this.elStreamTip.classList.remove('hidden');
+        this.elStreamLiveBar.classList.add('hidden');
+        this.elStreamVideo.classList.remove('visible');
+        this.elStreamEmpty.classList.remove('hidden');
+        this.elStreamEmpty.innerHTML =
+          'Chưa có ai đang chiếu màn hình. Nhập tiêu đề và bấm <strong>Bắt đầu chiếu</strong> để cả phòng cùng xem bất kỳ trang web nào!';
+        return;
+      }
+
+      this.elStreamStartForm.classList.add('hidden');
+      this.elStreamTip.classList.add('hidden');
+      this.elStreamLiveBar.classList.remove('hidden');
+
+      const hostName = stream?.hostUser?.displayName || 'Bạn';
+      const title = stream?.title ? ` · "${stream.title}"` : '';
+      const count = stream?.viewerCount || 0;
+      this.elStreamMeta.textContent = `${hostName}${title} (${count} người xem)`;
+
+      this.elStreamJoinBtn.classList.toggle('hidden', isHostHere || isViewerHere);
+      this.elStreamSwitchBtn.classList.toggle('hidden', !isHostHere);
+      this.elStreamStopBtn.classList.toggle('hidden', !isHostHere);
+      this.elStreamLeaveBtn.classList.toggle('hidden', !isViewerHere);
+      this.elStreamFullscreenBtn.classList.toggle('hidden', !isHostHere && !isViewerHere);
+      this.elStreamUnmuteBtn.classList.toggle('hidden', !isViewerHere || !this.viewerNeedsUnmute);
+
+      if (!isHostHere && !isViewerHere) {
+        this.elStreamVideo.classList.remove('visible');
+        this.elStreamEmpty.classList.remove('hidden');
+        this.elStreamEmpty.textContent = `${hostName} đang chiếu màn hình. Bấm "Xem ngay" phía trên để vào xem!`;
+      }
     }
 
     // ---------- Watch Together Player ----------

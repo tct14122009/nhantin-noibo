@@ -802,6 +802,57 @@ async function run() {
     assert.equal(delSticker.status, 200);
     assert.ok(!delSticker.data.stickers.some((x) => x.id === createdStickerId));
 
+    // 10p. Go Live Screen / Browser Broadcast signaling
+    const streamStateP = waitForEvent(s2, 'stream:state', 4000, (e) => e.conversationId === dmId && e.stream?.title === 'Lướt TikTok');
+    const startStreamAck = await new Promise((res) =>
+      s1.emit('stream:start', { conversationId: dmId, title: 'Lướt TikTok' }, res)
+    );
+    assert.equal(startStreamAck.ok, true);
+    assert.equal(startStreamAck.stream.title, 'Lướt TikTok');
+    await streamStateP;
+
+    // Non-member rejected
+    const badStreamJoin = await new Promise((res) =>
+      s3.emit('stream:join', { conversationId: dmId }, res)
+    );
+    assert.equal(badStreamJoin.ok, false);
+
+    // Viewer joins -> Host notified
+    const viewerJoinedP = waitForEvent(s1, 'stream:viewer-joined', 4000, (e) => e.viewerSocketId === s2.id);
+    const joinStreamAck = await new Promise((res) =>
+      s2.emit('stream:join', { conversationId: dmId }, res)
+    );
+    assert.equal(joinStreamAck.ok, true);
+    assert.equal(joinStreamAck.isHost, false);
+    assert.equal(joinStreamAck.stream.viewerCount, 1);
+    await viewerJoinedP;
+
+    // Host -> Viewer offer, Viewer -> Host answer, ICE relay
+    const sOfferP = waitForEvent(s2, 'stream:offer', 4000);
+    s1.emit('stream:offer', { conversationId: dmId, targetSocketId: s2.id, offer: { type: 'offer', sdp: 's-offer' } });
+    assert.equal((await sOfferP).fromSocketId, s1.id);
+
+    const sAnsP = waitForEvent(s1, 'stream:answer', 4000);
+    s2.emit('stream:answer', { conversationId: dmId, targetSocketId: s1.id, answer: { type: 'answer', sdp: 's-ans' } });
+    assert.equal((await sAnsP).fromSocketId, s2.id);
+
+    const sIceP = waitForEvent(s2, 'stream:ice-candidate', 4000);
+    s1.emit('stream:ice-candidate', { conversationId: dmId, targetSocketId: s2.id, candidate: { candidate: 's-ice' } });
+    assert.equal((await sIceP).candidate.candidate, 's-ice');
+
+    // Viewer leaves -> Host notified, stream stays active
+    const viewerLeftP = waitForEvent(s1, 'stream:viewer-left', 4000, (e) => e.viewerSocketId === s2.id);
+    s2.emit('stream:leave', { conversationId: dmId });
+    await viewerLeftP;
+    const stillLive = await new Promise((res) => s1.emit('activity:get', { conversationId: dmId }, res));
+    assert.ok(stillLive.stream, 'Stream should stay alive after viewer leaves');
+    assert.equal(stillLive.stream.viewerCount, 0);
+
+    // Host leaves -> Room receives stream:ended
+    const streamEndedP = waitForEvent(s2, 'stream:ended', 4000, (e) => e.conversationId === dmId);
+    s1.emit('stream:leave', { conversationId: dmId });
+    await streamEndedP;
+
     // 11. Legacy DB auto-migration test (in a subprocess against an old schema DB)
     const legacyDbPath = path.join(tmpDir, 'legacy.db');
     const { DatabaseSync } = require('node:sqlite');

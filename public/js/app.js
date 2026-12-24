@@ -360,6 +360,8 @@
   function logout(message) {
     cancelVoiceRecording();
     if (callManager?.isInCall()) callManager.leaveCall();
+    if (activityManager?.streamRole === 'host') activityManager.stopBroadcast();
+    else activityManager?.cleanupStreamLocal();
     activityManager?.hidePanel();
     if (state.socket) {
       state.socket.disconnect();
@@ -726,6 +728,15 @@
     socket.on('draw:strokes', (payload) => activityManager?.handleDrawStrokes(payload));
     socket.on('draw:cleared', (payload) => activityManager?.handleDrawCleared(payload));
 
+    // Go Live Screen / Browser Broadcast events
+    socket.on('stream:state', (payload) => activityManager?.handleStreamState(payload));
+    socket.on('stream:viewer-joined', (payload) => activityManager?.handleStreamViewerJoined(payload));
+    socket.on('stream:viewer-left', (payload) => activityManager?.handleStreamViewerLeft(payload));
+    socket.on('stream:offer', (payload) => activityManager?.handleStreamOffer(payload));
+    socket.on('stream:answer', (payload) => activityManager?.handleStreamAnswer(payload));
+    socket.on('stream:ice-candidate', (payload) => activityManager?.handleStreamIceCandidate(payload));
+    socket.on('stream:ended', (payload) => activityManager?.handleStreamEnded(payload));
+
     // Security alert toast
     socket.on('security:alert', ({ text }) => {
       if (text) showToast(text, true);
@@ -1020,6 +1031,12 @@
     }
     const sum = activityManager.getSummary(conv.id);
     const active = [];
+    if (sum.stream) {
+      active.push({
+        tab: 'stream',
+        label: `🖥️ ${sum.stream.hostUser?.displayName || 'Bạn'} đang chiếu màn hình (${sum.stream.viewerCount || 0} xem)`,
+      });
+    }
     if (sum.watch) active.push({ tab: 'watch', label: '📺 Xem YouTube chung' });
     if (sum.caro) active.push({ tab: 'caro', label: '⭕ Ván Cờ Caro' });
     if (sum.boardActive) active.push({ tab: 'draw', label: '🎨 Bảng vẽ chung' });
@@ -1030,6 +1047,7 @@
       return;
     }
     $('activity-banner-text').textContent = `Đang mở: ${active.map((a) => a.label).join(' · ')}`;
+    $('activity-banner-open-btn').textContent = active[0].tab === 'stream' ? 'Xem ngay' : 'Mở ngay';
     $('activity-banner-open-btn').dataset.openTab = active[0].tab;
     banner.classList.remove('hidden');
   }
@@ -2997,7 +3015,8 @@
     });
     $('activity-banner-open-btn').addEventListener('click', (e) => {
       const tab = e.currentTarget.dataset.openTab || 'watch';
-      activityManager?.openTab(tab);
+      if (tab === 'stream') activityManager?.openStreamAndAutoJoin();
+      else activityManager?.openTab(tab);
     });
 
     // Pinned bar

@@ -1744,6 +1744,7 @@ function attachSocketIO(server) {
         watch: activityManager.getWatchState(convId),
         caro: activityManager.getCaroState(convId),
         board: activityManager.getBoardState(convId),
+        stream: activityManager.getStreamSummary(convId),
       });
     });
 
@@ -1927,6 +1928,116 @@ function attachSocketIO(server) {
       activityManager.closeBoard(convId);
       io.to(`conv:${convId}`).emit('draw:state', { conversationId: convId, active: false });
       await emitConversationUpdate(convId, 'conversation:updated');
+    });
+
+    // ----- Go Live: Browser / Screen Broadcast -----
+    socket.on('stream:start', async (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !(await isConversationMember(convId, userId))) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const freshUser = sanitizeUser(await getUserById(userId));
+        const cleanTitle = String(payload?.title || '').trim().slice(0, 80);
+        const { previousHostSocketId, stream } = activityManager.startStream(
+          convId,
+          socket.id,
+          freshUser,
+          cleanTitle
+        );
+
+        if (previousHostSocketId && previousHostSocketId !== socket.id) {
+          io.to(previousHostSocketId).emit('stream:ended', {
+            conversationId: convId,
+            reason: 'replaced',
+          });
+        }
+
+        const actor = await getMemberEffectiveName(convId, userId, freshUser.displayName);
+        const text = cleanTitle
+          ? `🖥️ ${actor} đã bắt đầu chiếu màn hình: "${cleanTitle}"`
+          : `🖥️ ${actor} đã bắt đầu chiếu màn hình`;
+        const sysMsg = await createSystemMessage(convId, userId, text, 'system');
+        io.to(`conv:${convId}`).emit('message:new', sysMsg);
+        io.to(`conv:${convId}`).emit('stream:state', { conversationId: convId, stream });
+        await emitConversationUpdate(convId, 'conversation:updated');
+
+        cb?.({ ok: true, stream });
+      } catch (err) {
+        console.error('stream:start error:', err);
+        cb?.({ ok: false, error: 'Không thể bắt đầu chiếu màn hình.' });
+      }
+    });
+
+    socket.on('stream:join', async (payload, cb) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId || !(await isConversationMember(convId, userId))) {
+          return cb?.({ ok: false, error: 'Bạn không thuộc cuộc trò chuyện này.' });
+        }
+        const freshUser = sanitizeUser(await getUserById(userId));
+        const res = activityManager.joinStream(convId, socket.id, freshUser);
+        if (!res.ok) return cb?.(res);
+
+        if (!res.isHost) {
+          io.to(res.hostSocketId).emit('stream:viewer-joined', {
+            conversationId: convId,
+            viewerSocketId: socket.id,
+            viewer: res.viewer,
+          });
+        }
+        io.to(`conv:${convId}`).emit('stream:state', { conversationId: convId, stream: res.stream });
+        cb?.({ ok: true, isHost: res.isHost, stream: res.stream });
+      } catch (err) {
+        console.error('stream:join error:', err);
+        cb?.({ ok: false, error: 'Không thể xem buổi chiếu.' });
+      }
+    });
+
+    socket.on('stream:offer', (payload) => {
+      const convId = Number(payload?.conversationId);
+      const targetSocketId = String(payload?.targetSocketId || '');
+      const s = activityManager.getStream(convId);
+      if (!s || s.hostSocketId !== socket.id || !s.viewers.has(targetSocketId)) return;
+      io.to(targetSocketId).emit('stream:offer', {
+        conversationId: convId,
+        fromSocketId: socket.id,
+        offer: payload.offer,
+      });
+    });
+
+    socket.on('stream:answer', (payload) => {
+      const convId = Number(payload?.conversationId);
+      const targetSocketId = String(payload?.targetSocketId || '');
+      const s = activityManager.getStream(convId);
+      if (!s || !s.viewers.has(socket.id) || targetSocketId !== s.hostSocketId) return;
+      io.to(targetSocketId).emit('stream:answer', {
+        conversationId: convId,
+        fromSocketId: socket.id,
+        answer: payload.answer,
+      });
+    });
+
+    socket.on('stream:ice-candidate', (payload) => {
+      const convId = Number(payload?.conversationId);
+      const targetSocketId = String(payload?.targetSocketId || '');
+      const s = activityManager.getStream(convId);
+      if (!s) return;
+      const fromInStream = s.hostSocketId === socket.id || s.viewers.has(socket.id);
+      const toInStream = s.hostSocketId === targetSocketId || s.viewers.has(targetSocketId);
+      if (!fromInStream || !toInStream) return;
+      io.to(targetSocketId).emit('stream:ice-candidate', {
+        conversationId: convId,
+        fromSocketId: socket.id,
+        candidate: payload.candidate,
+      });
+    });
+
+    socket.on('stream:leave', async (payload) => {
+      const convId = Number(payload?.conversationId);
+      if (!convId) return;
+      const res = activityManager.leaveStream(convId, socket.id);
+      if (res.removed) await emitStreamLeaveResult(res);
     });
 
     // ----- Floating Sticker Toss -----
@@ -2265,7 +2376,7 @@ function attachSocketIO(server) {
       handleLeaveCall(socket, convId);
     });
 
-    socket.on('disconnect', () => {
+    socket.on('disconnect', async () => {
       const sids = onlineUsers.get(userId);
       if (sids) {
         sids.delete(socket.id);
@@ -2275,6 +2386,11 @@ function attachSocketIO(server) {
       const leaveResults = callManager.leaveAllCallsForSocket(socket.id);
       for (const res of leaveResults) {
         emitCallLeaveResult(res);
+      }
+
+      const streamResults = activityManager.leaveAllStreamsForSocket(socket.id);
+      for (const res of streamResults) {
+        if (res.removed) await emitStreamLeaveResult(res);
       }
 
       broadcastPresence();
@@ -2287,6 +2403,30 @@ function handleLeaveCall(socket, convId) {
   const result = callManager.leaveCall(convId, socket.id);
   if (result.removed) {
     emitCallLeaveResult(result);
+  }
+}
+
+async function emitStreamLeaveResult(result) {
+  const { conversationId, ended, hostSocketId, viewerSocketId, stream } = result;
+  if (ended) {
+    io.to(`conv:${conversationId}`).emit('stream:ended', {
+      conversationId,
+      reason: 'host-left',
+    });
+    io.to(`conv:${conversationId}`).emit('stream:state', {
+      conversationId,
+      stream: null,
+    });
+    await emitConversationUpdate(conversationId, 'conversation:updated');
+  } else if (hostSocketId) {
+    io.to(hostSocketId).emit('stream:viewer-left', {
+      conversationId,
+      viewerSocketId,
+    });
+    io.to(`conv:${conversationId}`).emit('stream:state', {
+      conversationId,
+      stream,
+    });
   }
 }
 

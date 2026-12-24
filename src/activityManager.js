@@ -43,6 +43,7 @@ class ActivityManager {
     this.watchRooms = new Map(); // convId -> { videoId, isPlaying, currentTime, updatedAtMs, updatedBy }
     this.caroGames = new Map();  // convId -> game state
     this.boards = new Map();     // convId -> { active, strokes, updatedBy }
+    this.liveStreams = new Map(); // convId -> { conversationId, hostSocketId, hostUser, title, startedAt, viewers: Map<socketId, user> }
   }
 
   // ---------- Watch Together ----------
@@ -334,12 +335,115 @@ class ActivityManager {
     };
   }
 
+  // ---------- Live Screen / Browser Broadcast (Go Live) ----------
+  startStream(conversationId, hostSocketId, user, title = '') {
+    const convId = Number(conversationId);
+    const prev = this.liveStreams.get(convId);
+    const previousHostSocketId = prev ? prev.hostSocketId : null;
+    const previousViewerSocketIds = prev ? Array.from(prev.viewers.keys()) : [];
+
+    const stream = {
+      conversationId: convId,
+      hostSocketId,
+      hostUser: pickUser(user),
+      title: String(title || '').trim().slice(0, 80),
+      startedAt: new Date().toISOString(),
+      viewers: new Map(),
+    };
+    this.liveStreams.set(convId, stream);
+    return {
+      previousHostSocketId,
+      previousViewerSocketIds,
+      stream: this.getStreamSummary(convId),
+    };
+  }
+
+  getStream(conversationId) {
+    return this.liveStreams.get(Number(conversationId)) || null;
+  }
+
+  getStreamSummary(conversationId) {
+    const s = this.liveStreams.get(Number(conversationId));
+    if (!s) return null;
+    return {
+      conversationId: s.conversationId,
+      hostSocketId: s.hostSocketId,
+      hostUser: s.hostUser,
+      title: s.title,
+      startedAt: s.startedAt,
+      viewerCount: s.viewers.size,
+      viewers: Array.from(s.viewers.values()),
+    };
+  }
+
+  joinStream(conversationId, viewerSocketId, user) {
+    const convId = Number(conversationId);
+    const s = this.liveStreams.get(convId);
+    if (!s) return { ok: false, error: 'Buổi chiếu đã kết thúc.' };
+    if (viewerSocketId === s.hostSocketId) {
+      return { ok: true, isHost: true, stream: this.getStreamSummary(convId) };
+    }
+    const viewer = pickUser(user);
+    s.viewers.set(viewerSocketId, viewer);
+    return {
+      ok: true,
+      isHost: false,
+      hostSocketId: s.hostSocketId,
+      viewer,
+      stream: this.getStreamSummary(convId),
+    };
+  }
+
+  leaveStream(conversationId, socketId) {
+    const convId = Number(conversationId);
+    const s = this.liveStreams.get(convId);
+    if (!s) return { removed: false, ended: false, conversationId: convId };
+
+    if (socketId === s.hostSocketId) {
+      const viewerSocketIds = Array.from(s.viewers.keys());
+      this.liveStreams.delete(convId);
+      return {
+        removed: true,
+        ended: true,
+        conversationId: convId,
+        viewerSocketIds,
+        stream: null,
+      };
+    }
+
+    if (s.viewers.has(socketId)) {
+      s.viewers.delete(socketId);
+      return {
+        removed: true,
+        ended: false,
+        conversationId: convId,
+        hostSocketId: s.hostSocketId,
+        viewerSocketId: socketId,
+        stream: this.getStreamSummary(convId),
+      };
+    }
+
+    return { removed: false, ended: false, conversationId: convId };
+  }
+
+  leaveAllStreamsForSocket(socketId) {
+    const results = [];
+    for (const convId of Array.from(this.liveStreams.keys())) {
+      const s = this.liveStreams.get(convId);
+      if (s && (s.hostSocketId === socketId || s.viewers.has(socketId))) {
+        results.push(this.leaveStream(convId, socketId));
+      }
+    }
+    return results;
+  }
+
   getRoomActivities(conversationId) {
     const convId = Number(conversationId);
     return {
       watch: this.getWatchState(convId),
       caro: this.getCaroState(convId),
       boardActive: Boolean(this.boards.get(convId)?.active),
+      stream: this.getStreamSummary(convId),
     };
   }
 }

@@ -20,6 +20,7 @@
   - Trả lời (reply) tin nhắn, thả cảm xúc emoji, thu hồi tin nhắn, tìm kiếm tin nhắn, trạng thái Online/Offline, đang nhập (typing) và đếm tin chưa đọc.
   - **Cảnh báo phím chụp/lưu/in màn hình**: tự gửi thông báo vào phòng chat khi phát hiện phím tắt chụp màn hình (`PrintScreen`, `Cmd+Shift+3/4/5`, `Win+Shift+S`), lưu (`Ctrl+S`) hoặc in trang (`Ctrl+P`) *(phạm vi hỗ trợ trên trình duyệt máy tính — không bắt được nút cứng điện thoại hoặc phần mềm quay màn hình ngoài)*.
 - **Giải trí cùng hội bạn**
+  - **Chiếu trình duyệt / Màn hình (Go Live kiểu Discord)**: chia sẻ 1 tab Chrome/Edge (kèm âm thanh tab) hoặc toàn màn hình trực tiếp qua WebRTC cho cả phòng cùng xem mọi trang web (TikTok, phim, đọc báo, Shopee...) mà không cần bật mic/camera.
   - **Xem YouTube chung (Watch Together)**: dán link YouTube, cả phòng cùng xem đồng bộ (phát/tạm dừng/tua).
   - **Cờ Caro 15×15**: mời bạn đấu trực tiếp trong phòng chat, tự nhận diện 5 quân thắng và đếm điểm.
   - **Bảng vẽ chung**: vẽ tự do theo thời gian thực (hỗ trợ chuột & cảm ứng), tẩy/đổi màu/cỡ nét và gửi thẳng bức vẽ vào chat.

@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/css/style.css?v=6" />
+  <link rel="stylesheet" href="/css/style.css?v=7" />
 </head>
 <body>
   <!-- ========== AUTH VIEW ========== -->
@@ -225,6 +225,7 @@
                 <span id="activity-menu-dot" class="act-dot hidden"></span>
               </button>
               <div id="activity-menu" class="act-menu hidden">
+                <button type="button" data-open-activity="stream">🖥️ Chiếu trình duyệt / Màn hình</button>
                 <button type="button" data-open-activity="watch">📺 Xem YouTube chung</button>
                 <button type="button" data-open-activity="caro">⭕ Chơi Cờ Caro</button>
                 <button type="button" data-open-activity="draw">🎨 Bảng vẽ chung</button>
@@ -720,11 +721,45 @@
   <div id="activity-panel" class="activity-panel hidden" role="dialog" aria-label="Góc giải trí">
     <div class="activity-header">
       <div class="act-tabs">
+        <button type="button" class="act-tab" data-act-tab="stream">🖥️ Chiếu màn hình</button>
         <button type="button" class="act-tab active" data-act-tab="watch">📺 Xem chung</button>
         <button type="button" class="act-tab" data-act-tab="caro">⭕ Cờ Caro</button>
         <button type="button" class="act-tab" data-act-tab="draw">🎨 Bảng vẽ</button>
       </div>
       <button type="button" id="activity-min-btn" class="btn btn-outline btn-sm">Thu gọn</button>
+    </div>
+
+    <!-- Live Screen / Browser Broadcast View (Go Live) -->
+    <div id="act-view-stream" class="act-body hidden">
+      <form id="stream-start-form" class="stream-form">
+        <input type="text" id="stream-title-input" maxlength="80" placeholder="Tên buổi chiếu (vd: Xem phim, Lướt TikTok, Đọc truyện...)" />
+        <button type="submit" id="stream-start-btn" class="btn btn-primary btn-sm">🖥️ Bắt đầu chiếu</button>
+      </form>
+      <p id="stream-tip" class="stream-tip">
+        💡 Mẹo: Khi hộp chọn màn hình bật lên trên Chrome/Edge, chọn <strong>Tab Chrome</strong> và tích <strong>“Chia sẻ âm thanh tab”</strong> để cả nhóm cùng nghe tiếng!
+      </p>
+
+      <div id="stream-live-bar" class="stream-live-bar hidden">
+        <div class="stream-live-info">
+          <span class="live-pill">LIVE</span>
+          <span id="stream-meta"></span>
+        </div>
+        <div class="stream-live-actions">
+          <button type="button" id="stream-join-btn" class="btn btn-primary btn-sm hidden">Xem ngay</button>
+          <button type="button" id="stream-unmute-btn" class="btn btn-soft btn-sm hidden">🔊 Bật tiếng</button>
+          <button type="button" id="stream-fullscreen-btn" class="btn btn-outline btn-sm hidden">Toàn màn hình</button>
+          <button type="button" id="stream-switch-btn" class="btn btn-outline btn-sm hidden">Đổi tab</button>
+          <button type="button" id="stream-leave-btn" class="btn btn-outline btn-sm hidden">Rời xem</button>
+          <button type="button" id="stream-stop-btn" class="btn btn-danger btn-sm hidden">Dừng chiếu</button>
+        </div>
+      </div>
+
+      <div id="stream-stage" class="stream-stage">
+        <video id="stream-video" autoplay playsinline></video>
+        <div id="stream-empty" class="watch-empty">
+          Chưa có ai đang chiếu màn hình. Nhập tiêu đề và bấm <strong>Bắt đầu chiếu</strong> để cả phòng cùng xem bất kỳ trang web nào!
+        </div>
+      </div>
     </div>
 
     <!-- Watch Together View -->
@@ -784,9 +819,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/js/stickers.js?v=6"></script>
-  <script src="/js/call.js?v=6"></script>
-  <script src="/js/activities.js?v=6"></script>
-  <script src="/js/app.js?v=6"></script>
+  <script src="/js/stickers.js?v=7"></script>
+  <script src="/js/call.js?v=7"></script>
+  <script src="/js/activities.js?v=7"></script>
+  <script src="/js/app.js?v=7"></script>
 </body>
 </html>
