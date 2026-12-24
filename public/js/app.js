@@ -63,6 +63,13 @@
     { icon: '🔥', name: 'Gánh team', color: '#DC2626' },
     { icon: '🎵', name: 'DJ phòng', color: '#0F766E' },
   ];
+  const MESSAGE_SOUNDS = [
+    { id: 'pop', label: 'Bọt nước' },
+    { id: 'ding', label: 'Chuông nhẹ' },
+    { id: 'chime', label: 'Du dương' },
+    { id: 'crisp', label: 'Tinh tinh' },
+    { id: 'retro', label: '8-bit' },
+  ];
 
   const SESSION_TOKEN_KEY = 'tuhop_session_token';
   const REMEMBER_TOKEN_KEY = 'tuhop_remember_token';
@@ -130,6 +137,7 @@
     pendingRemoveFriend: null,
     drawerMediaTab: 'images',
     drawerMediaData: null,
+    drawerMediaReqSeq: 0,
     customStickers: [],
     stickerPackId: 'friends',
     stickerFloatMode: false,
@@ -137,6 +145,12 @@
     draftYouTubeDismissedId: '',
     isSendingDraft: false,
     notifEnabled: localStorage.getItem('tuhop_notif') !== 'off',
+    soundEnabled: localStorage.getItem('tuhop_sound') !== 'off',
+    soundInActive: localStorage.getItem('tuhop_sound_active') !== 'off',
+    soundTone: MESSAGE_SOUNDS.some((s) => s.id === localStorage.getItem('tuhop_sound_tone'))
+      ? localStorage.getItem('tuhop_sound_tone')
+      : 'pop',
+    soundVolume: Math.min(1, Math.max(0.1, Number(localStorage.getItem('tuhop_sound_volume')) || 0.75)),
     onlineUserIds: new Set(),
     typingByConv: new Map(), // convId -> Map<userId, displayName>
     searchQuery: '',
@@ -246,27 +260,129 @@
     }, 3200);
   }
 
-  function playMessageSound() {
+  let sharedAudioCtx = null;
+  let lastMessageSoundAt = 0;
+
+  function getMessageAudioContext() {
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(660, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.08);
-      gain.gain.setValueAtTime(0.001, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.04, ctx.currentTime + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.16);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.18);
-      setTimeout(() => ctx.close().catch(() => {}), 300);
+      if (!AudioCtx) return null;
+      if (!sharedAudioCtx) {
+        sharedAudioCtx = new AudioCtx();
+      }
+      return sharedAudioCtx;
+    } catch {
+      return null;
+    }
+  }
+
+  function unlockMessageAudio() {
+    const ctx = getMessageAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+  }
+
+  function playNote(ctx, { type = 'sine', startFreq, endFreq, startAt, duration, peakGain }) {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(startFreq, startAt);
+    if (endFreq && endFreq !== startFreq) {
+      osc.frequency.exponentialRampToValueAtTime(endFreq, startAt + duration * 0.65);
+    }
+    gain.gain.setValueAtTime(0.0008, startAt);
+    gain.gain.linearRampToValueAtTime(peakGain, startAt + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0008, startAt + duration);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(startAt);
+    osc.stop(startAt + duration + 0.02);
+  }
+
+  function playMessageSound({ force = false, tone = state.soundTone, volume = state.soundVolume } = {}) {
+    if (!force && !state.soundEnabled) return;
+    const nowMs = Date.now();
+    if (!force && nowMs - lastMessageSoundAt < 180) return;
+    lastMessageSoundAt = nowMs;
+
+    try {
+      const ctx = getMessageAudioContext();
+      if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      const vol = Math.min(1, Math.max(0.1, Number(volume) || 0.75));
+      const peak = 0.32 * vol;
+      const t = ctx.currentTime + 0.005;
+
+      if (tone === 'ding') {
+        playNote(ctx, { type: 'sine', startFreq: 880, endFreq: 880, startAt: t, duration: 0.28, peakGain: peak });
+        playNote(ctx, { type: 'triangle', startFreq: 1760, endFreq: 1760, startAt: t, duration: 0.16, peakGain: peak * 0.28 });
+      } else if (tone === 'chime') {
+        playNote(ctx, { type: 'sine', startFreq: 523.25, startAt: t, duration: 0.18, peakGain: peak * 0.85 });
+        playNote(ctx, { type: 'sine', startFreq: 659.25, startAt: t + 0.09, duration: 0.2, peakGain: peak * 0.9 });
+        playNote(ctx, { type: 'sine', startFreq: 783.99, startAt: t + 0.18, duration: 0.28, peakGain: peak });
+      } else if (tone === 'crisp') {
+        playNote(ctx, { type: 'sine', startFreq: 1046.5, startAt: t, duration: 0.14, peakGain: peak * 0.9 });
+        playNote(ctx, { type: 'sine', startFreq: 1318.5, startAt: t + 0.08, duration: 0.2, peakGain: peak });
+      } else if (tone === 'retro') {
+        playNote(ctx, { type: 'square', startFreq: 587.33, startAt: t, duration: 0.065, peakGain: peak * 0.28 });
+        playNote(ctx, { type: 'square', startFreq: 880, startAt: t + 0.07, duration: 0.11, peakGain: peak * 0.3 });
+      } else {
+        // default: 'pop'
+        playNote(ctx, { type: 'sine', startFreq: 520, endFreq: 860, startAt: t, duration: 0.12, peakGain: peak });
+        playNote(ctx, { type: 'sine', startFreq: 980, endFreq: 1120, startAt: t + 0.06, duration: 0.13, peakGain: peak * 0.45 });
+      }
     } catch {
       // ignore autoplay blocks
     }
+  }
+
+  function renderSoundToneGrid() {
+    const grid = $('sound-tone-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    for (const s of MESSAGE_SOUNDS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `sound-tone-btn${state.soundTone === s.id ? ' active' : ''}`;
+      btn.textContent = s.label;
+      btn.addEventListener('click', () => {
+        state.soundTone = s.id;
+        localStorage.setItem('tuhop_sound_tone', s.id);
+        renderSoundToneGrid();
+        unlockMessageAudio();
+        playMessageSound({ force: true, tone: s.id });
+      });
+      grid.appendChild(btn);
+    }
+  }
+
+  function updateSoundUI() {
+    const btn = $('sound-toggle');
+    if (btn) {
+      btn.classList.toggle('active', state.soundEnabled);
+      btn.title = state.soundEnabled ? 'Âm thanh tin nhắn đang bật (bấm để chỉnh)' : 'Âm thanh tin nhắn đang tắt (bấm để bật)';
+    }
+    $('sound-icon-on')?.classList.toggle('hidden', !state.soundEnabled);
+    $('sound-icon-off')?.classList.toggle('hidden', state.soundEnabled);
+    const enabledCb = $('sound-enabled-cb');
+    if (enabledCb) enabledCb.checked = state.soundEnabled;
+    const activeCb = $('sound-active-cb');
+    if (activeCb) {
+      activeCb.checked = state.soundInActive;
+      activeCb.disabled = !state.soundEnabled;
+    }
+    const pct = Math.round(state.soundVolume * 100);
+    const slider = $('sound-volume-slider');
+    if (slider) {
+      slider.value = String(pct);
+      slider.disabled = !state.soundEnabled;
+    }
+    const lbl = $('sound-volume-label');
+    if (lbl) lbl.textContent = `${pct}%`;
+    renderSoundToneGrid();
   }
 
   function updateDocumentTitle() {
@@ -666,6 +782,7 @@
         state.hasMoreMessages = false;
         state.replyTo = null;
         state.editingMessageId = null;
+        state.drawerMediaReqSeq += 1;
         state.drawerMediaData = { images: [], files: [], links: [] };
         $('reply-preview')?.classList.add('hidden');
         renderMessages();
@@ -728,37 +845,41 @@
             lastMessageId: msg.id,
           });
         }
-        if (
-          !$('info-drawer').classList.contains('hidden') &&
-          (msg.msgType === 'image' || msg.msgType === 'file' || msg.msgType === 'audio' || /https?:\/\//.test(msg.content || ''))
-        ) {
-          loadDrawerMedia(state.activeConvId);
+        if (msg.msgType === 'image' || msg.msgType === 'file' || msg.msgType === 'audio' || /https?:\/\//.test(msg.content || '')) {
+          if (!$('info-drawer').classList.contains('hidden')) {
+            loadDrawerMedia(state.activeConvId);
+          } else {
+            state.drawerMediaReqSeq += 1;
+            state.drawerMediaData = null;
+          }
         }
-      } else if (msg.senderId !== state.user.id && msg.msgType !== 'system') {
-        playMessageSound();
       }
 
-      if (msg.senderId !== state.user.id && msg.msgType !== 'system' && (document.hidden || !isCurrent)) {
-        playMessageSound();
-        const conv = getConversationById(msg.conversationId);
-        const bodyText =
-          msg.msgType === 'image'
-            ? '[Hình ảnh]'
-            : msg.msgType === 'audio'
-              ? '[Tin nhắn thoại]'
-              : msg.msgType === 'sticker'
-                ? '[Sticker]'
-                : msg.msgType === 'file'
-                  ? `[Tệp] ${msg.fileName || ''}`
-                  : msg.msgType === 'poll'
-                    ? `📊 ${msg.content}`
-                    : msg.content;
-        notifyBrowser({
-          title: conv?.type === 'group' ? `${msg.sender?.displayName || 'Bạn'} · ${conv.name}` : msg.sender?.displayName || 'Tin nhắn mới',
-          body: bodyText,
-          conversationId: msg.conversationId,
-          tag: `msg-${msg.conversationId}`,
-        });
+      if (msg.senderId !== state.user.id && msg.msgType !== 'system') {
+        if (!isCurrent || document.hidden || state.soundInActive) {
+          playMessageSound();
+        }
+        if (document.hidden || !isCurrent) {
+          const conv = getConversationById(msg.conversationId);
+          const bodyText =
+            msg.msgType === 'image'
+              ? '[Hình ảnh]'
+              : msg.msgType === 'audio'
+                ? '[Tin nhắn thoại]'
+                : msg.msgType === 'sticker'
+                  ? '[Sticker]'
+                  : msg.msgType === 'file'
+                    ? `[Tệp] ${msg.fileName || ''}`
+                    : msg.msgType === 'poll'
+                      ? `📊 ${msg.content}`
+                      : msg.content;
+          notifyBrowser({
+            title: conv?.type === 'group' ? `${msg.sender?.displayName || 'Bạn'} · ${conv.name}` : msg.sender?.displayName || 'Tin nhắn mới',
+            body: bodyText,
+            conversationId: msg.conversationId,
+            tag: `msg-${msg.conversationId}`,
+          });
+        }
       }
     });
 
@@ -768,6 +889,9 @@
         if (idx >= 0) {
           state.messages[idx] = message;
           renderMessages();
+          if (!$('info-drawer').classList.contains('hidden')) {
+            loadDrawerMedia(conversationId);
+          }
         }
       }
     });
@@ -807,7 +931,9 @@
         }
         renderMessages();
         renderPinnedBar();
+        pruneDrawerMediaByMessageId(messageId);
         if (!$('info-drawer').classList.contains('hidden')) {
+          renderDrawerMediaBox();
           loadDrawerMedia(conversationId);
         }
       }
@@ -825,6 +951,11 @@
           target.fileUrl = null;
           target.reactions = [];
           renderMessages();
+        }
+        pruneDrawerMediaByMessageId(messageId);
+        if (!$('info-drawer').classList.contains('hidden')) {
+          renderDrawerMediaBox();
+          loadDrawerMedia(conversationId);
         }
       }
     });
@@ -1186,6 +1317,8 @@
     hideMentionPopover();
     clearPendingAttachment();
     state.draftYouTubeDismissedId = '';
+    state.drawerMediaReqSeq += 1;
+    state.drawerMediaData = null;
 
     $('empty-state').classList.add('hidden');
     $('chat-active').classList.remove('hidden');
@@ -3009,11 +3142,39 @@
     body.appendChild(actions);
   }
 
+  function pruneDrawerMediaByMessageId(messageId) {
+    if (!state.drawerMediaData) return;
+    const targetId = Number(messageId);
+    const removedImg = (state.drawerMediaData.images || []).find((x) => Number(x.messageId) === targetId);
+    state.drawerMediaData = {
+      images: (state.drawerMediaData.images || []).filter((x) => Number(x.messageId) !== targetId),
+      files: (state.drawerMediaData.files || []).filter((x) => Number(x.messageId) !== targetId),
+      links: (state.drawerMediaData.links || []).filter((x) => Number(x.messageId) !== targetId),
+    };
+    if (removedImg) {
+      const lbModal = $('modal-lightbox');
+      const lbImg = $('lightbox-img');
+      if (lbModal && !lbModal.classList.contains('hidden') && lbImg) {
+        const rawSrc = lbImg.getAttribute('src') || '';
+        let pathMatches = rawSrc === removedImg.url;
+        if (!pathMatches && lbImg.src) {
+          try {
+            pathMatches = new URL(lbImg.src).pathname === removedImg.url;
+          } catch {
+            pathMatches = false;
+          }
+        }
+        if (pathMatches) closeAllModals();
+      }
+    }
+  }
+
   async function loadDrawerMedia(convId) {
     if (!convId) return;
+    const reqSeq = ++state.drawerMediaReqSeq;
     try {
       const data = await api(`/api/conversations/${convId}/media`);
-      if (convId !== state.activeConvId) return;
+      if (convId !== state.activeConvId || reqSeq !== state.drawerMediaReqSeq) return;
       state.drawerMediaData = data;
       renderDrawerMediaBox();
     } catch {
@@ -3952,6 +4113,59 @@
       updateNotifToggleUI();
       showToast(state.notifEnabled ? 'Đã bật thông báo nổi.' : 'Đã tắt thông báo nổi.');
     });
+
+    // Unlock Web Audio on first user interaction
+    ['pointerdown', 'keydown', 'touchstart'].forEach((evName) => {
+      window.addEventListener(evName, unlockMessageAudio, { passive: true, once: true });
+    });
+
+    // Message Sound popover controls
+    $('sound-toggle').addEventListener('click', (e) => {
+      e.stopPropagation();
+      unlockMessageAudio();
+      const pop = $('sound-popover');
+      const willOpen = pop.classList.contains('hidden');
+      $('emoji-popover').classList.add('hidden');
+      $('sticker-popover').classList.add('hidden');
+      $('ttl-popover').classList.add('hidden');
+      $('activity-menu').classList.add('hidden');
+      pop.classList.toggle('hidden', !willOpen);
+      if (willOpen) updateSoundUI();
+    });
+    $('sound-popover').addEventListener('click', (e) => {
+      e.stopPropagation();
+    });
+    $('sound-enabled-cb').addEventListener('change', (e) => {
+      state.soundEnabled = Boolean(e.target.checked);
+      localStorage.setItem('tuhop_sound', state.soundEnabled ? 'on' : 'off');
+      updateSoundUI();
+      if (state.soundEnabled) {
+        unlockMessageAudio();
+        playMessageSound({ force: true });
+        showToast('Đã bật âm thanh thông báo tin nhắn.');
+      } else {
+        showToast('Đã tắt âm thanh thông báo tin nhắn.');
+      }
+    });
+    $('sound-active-cb').addEventListener('change', (e) => {
+      state.soundInActive = Boolean(e.target.checked);
+      localStorage.setItem('tuhop_sound_active', state.soundInActive ? 'on' : 'off');
+    });
+    $('sound-volume-slider').addEventListener('input', (e) => {
+      const pct = Math.min(100, Math.max(10, Number(e.target.value) || 75));
+      state.soundVolume = pct / 100;
+      const lbl = $('sound-volume-label');
+      if (lbl) lbl.textContent = `${pct}%`;
+    });
+    $('sound-volume-slider').addEventListener('change', () => {
+      localStorage.setItem('tuhop_sound_volume', String(state.soundVolume));
+      unlockMessageAudio();
+      playMessageSound({ force: true });
+    });
+    $('sound-test-btn').addEventListener('click', () => {
+      unlockMessageAudio();
+      playMessageSound({ force: true });
+    });
     $('pwa-install-btn').addEventListener('click', async () => {
       if (!deferredInstallPrompt) return;
       deferredInstallPrompt.prompt();
@@ -4258,6 +4472,7 @@
       $('call-sticker-bar').classList.add('hidden');
       $('ttl-popover').classList.add('hidden');
       $('activity-menu').classList.add('hidden');
+      $('sound-popover')?.classList.add('hidden');
       document.querySelectorAll('.quick-react-bar').forEach((el) => el.remove());
       document.querySelectorAll('.msg-actions.open').forEach((el) => el.classList.remove('open'));
     });
@@ -4270,7 +4485,10 @@
       if (e.target === $('modal-overlay')) closeAllModals();
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeAllModals();
+      if (e.key === 'Escape') {
+        $('sound-popover')?.classList.add('hidden');
+        closeAllModals();
+      }
     });
 
     // Screenshot / Save / Print shortcut detection
@@ -4481,6 +4699,7 @@
         if (targetId === state.activeConvId) {
           state.messages = [];
           state.hasMoreMessages = false;
+          state.drawerMediaReqSeq += 1;
           state.drawerMediaData = { images: [], files: [], links: [] };
           renderMessages();
           renderPinnedBar();
@@ -4619,6 +4838,7 @@
     });
     bindEvents();
     updateNotifToggleUI();
+    updateSoundUI();
     registerPWA();
     setInterval(updateTtlCountdowns, 1000);
 

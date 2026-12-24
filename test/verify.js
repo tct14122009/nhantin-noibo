@@ -1030,6 +1030,56 @@ async function run() {
     // Expired message must not appear in gallery
     assert.ok(!mediaRes.data.links.some((l) => l.messageId === ttlMsgAck.message.id));
 
+    // Recalling a dedicated image removes it immediately from gallery & stored_files; a subsequent new image appears cleanly
+    const recallImgForm1 = new FormData();
+    recallImgForm1.append('file', new Blob([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1])], { type: 'image/png' }), 'recall1.png');
+    const recallImgUp1 = await fetch(`${baseUrl}/api/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${t1}` },
+      body: recallImgForm1,
+    });
+    assert.equal(recallImgUp1.status, 201);
+    const recallImgData1 = await recallImgUp1.json();
+    const recallImgMsg1 = await new Promise((res) =>
+      s1.emit('message:send', { conversationId: dmId, msgType: 'image', content: '', fileUrl: recallImgData1.url, fileName: recallImgData1.fileName, fileSize: recallImgData1.fileSize }, res)
+    );
+    assert.equal(recallImgMsg1.ok, true);
+    const mediaWithRecall1 = await apiJson(baseUrl, `/api/conversations/${dmId}/media`, { token: t1 });
+    assert.ok(mediaWithRecall1.data.images.some((i) => i.messageId === recallImgMsg1.message.id));
+
+    const recallImgDelEv = waitForEvent(s2, 'message:deleted', 4000, (d) => d.messageId === recallImgMsg1.message.id);
+    const recallImgDelAck = await new Promise((res) =>
+      s1.emit('message:delete', { messageId: recallImgMsg1.message.id }, res)
+    );
+    assert.equal(recallImgDelAck.ok, true);
+    await recallImgDelEv;
+
+    const mediaAfterRecall1 = await apiJson(baseUrl, `/api/conversations/${dmId}/media`, { token: t1 });
+    assert.ok(!mediaAfterRecall1.data.images.some((i) => i.messageId === recallImgMsg1.message.id));
+    assert.ok(!mediaAfterRecall1.data.images.some((i) => i.url === recallImgData1.url));
+    const purgedFetch = await fetch(`${baseUrl}${recallImgData1.url}`);
+    assert.equal(purgedFetch.status, 404);
+
+    // Send a second fresh image after recalling the first one
+    const recallImgForm2 = new FormData();
+    recallImgForm2.append('file', new Blob([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 2])], { type: 'image/png' }), 'recall2.png');
+    const recallImgUp2 = await fetch(`${baseUrl}/api/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${t1}` },
+      body: recallImgForm2,
+    });
+    assert.equal(recallImgUp2.status, 201);
+    const recallImgData2 = await recallImgUp2.json();
+    const recallImgMsg2 = await new Promise((res) =>
+      s1.emit('message:send', { conversationId: dmId, msgType: 'image', content: '', fileUrl: recallImgData2.url, fileName: recallImgData2.fileName, fileSize: recallImgData2.fileSize }, res)
+    );
+    assert.equal(recallImgMsg2.ok, true);
+    const mediaAfterImg2 = await apiJson(baseUrl, `/api/conversations/${dmId}/media`, { token: t1 });
+    assert.ok(mediaAfterImg2.data.images.some((i) => i.messageId === recallImgMsg2.message.id && i.url === recallImgData2.url));
+    assert.ok(!mediaAfterImg2.data.images.some((i) => i.messageId === recallImgMsg1.message.id));
+    const img2Fetch = await fetch(`${baseUrl}${recallImgData2.url}`);
+    assert.equal(img2Fetch.status, 200);
+
     // 10n. PWA manifest, service worker & PNG icons
     const manifestRes = await fetch(`${baseUrl}/manifest.json`);
     assert.equal(manifestRes.status, 200);
