@@ -177,6 +177,11 @@ a:focus-visible {
 .btn-outline:hover {
   background: var(--surface-alt);
 }
+.btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  pointer-events: none;
+}
 .btn-danger {
   background: var(--danger);
   color: #fff;
@@ -1475,6 +1480,81 @@ a:focus-visible {
 }
 
 /* Admin table */
+.admin-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  padding: 4px;
+  background: var(--surface-alt);
+  border-radius: 10px;
+}
+.admin-tab {
+  height: 34px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+.admin-tab.active {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: var(--shadow-sm);
+}
+#admin-users-pane,
+#admin-groups-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.admin-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.admin-stat-card {
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.admin-stat-card strong {
+  font-size: 17px;
+  line-height: 1.2;
+  color: var(--text);
+}
+.admin-stat-card small {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.admin-stat-card.warn strong {
+  color: var(--amber);
+}
+.admin-cleanup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.admin-group-check {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+.badge-warn {
+  background: var(--amber-tint);
+  color: var(--amber);
+}
+@media (max-width: 640px) {
+  .admin-stats-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
 .admin-toolbar {
   display: flex;
   align-items: center;
@@ -1485,7 +1565,8 @@ a:focus-visible {
   flex: 1;
   min-width: 0;
 }
-.admin-toolbar #admin-refresh-btn {
+.admin-toolbar #admin-refresh-btn,
+.admin-toolbar #admin-groups-refresh-btn {
   flex-shrink: 0;
   white-space: nowrap;
 }

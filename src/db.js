@@ -630,19 +630,6 @@ async function getUserById(id) {
   return queryGet('SELECT * FROM users WHERE id = ?', [Number(id)]);
 }
 
-async function ensureGeneralGroup(creatorId) {
-  const existing = await queryGet(
-    "SELECT id FROM conversations WHERE type = 'group' AND name = 'Phòng Chung' ORDER BY id ASC LIMIT 1"
-  );
-  if (existing) return Number(existing.id);
-
-  const ts = nowUtc();
-  return insertReturningId(
-    "INSERT INTO conversations (type, name, created_by, created_at, updated_at) VALUES ('group', 'Phòng Chung', ?, ?, ?)",
-    [Number(creatorId), ts, ts]
-  );
-}
-
 async function isConversationMember(conversationId, userId) {
   const row = await queryGet(
     'SELECT 1 AS ok FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
@@ -873,6 +860,54 @@ async function cleanupOrphanStoredFile(fileUrl) {
   return false;
 }
 
+async function cleanupAllOrphanStoredFiles({ dryRun = false } = {}) {
+  const [msgRows, userRows, wpRows, avtRows, stickerRows, storedRows] = await Promise.all([
+    queryAll("SELECT DISTINCT file_url AS url FROM messages WHERE file_url IS NOT NULL AND file_url != ''"),
+    queryAll("SELECT DISTINCT avatar_url AS url FROM users WHERE avatar_url IS NOT NULL AND avatar_url != ''"),
+    queryAll("SELECT DISTINCT wallpaper_url AS url FROM conversations WHERE wallpaper_url IS NOT NULL AND wallpaper_url != ''"),
+    queryAll("SELECT DISTINCT avatar_url AS url FROM conversations WHERE avatar_url IS NOT NULL AND avatar_url != ''"),
+    queryAll("SELECT DISTINCT image_url AS url FROM custom_stickers WHERE image_url IS NOT NULL AND image_url != ''"),
+    queryAll('SELECT filename, size FROM stored_files'),
+  ]);
+
+  const referencedNames = new Set();
+  for (const list of [msgRows, userRows, wpRows, avtRows, stickerRows]) {
+    for (const r of list) {
+      const url = String(r.url || '');
+      if (url.startsWith('/uploads/')) {
+        referencedNames.add(path.basename(url));
+      }
+    }
+  }
+
+  let totalBytes = 0;
+  const orphans = [];
+  let orphanBytes = 0;
+  for (const f of storedRows) {
+    const sz = Number(f.size || 0);
+    totalBytes += sz;
+    if (!referencedNames.has(f.filename)) {
+      orphans.push(f.filename);
+      orphanBytes += sz;
+    }
+  }
+
+  if (!dryRun && orphans.length > 0) {
+    for (const filename of orphans) {
+      await queryRun('DELETE FROM stored_files WHERE filename = ?', [filename]);
+    }
+  }
+
+  return {
+    totalFiles: storedRows.length,
+    totalBytes,
+    orphanCount: orphans.length,
+    orphanBytes,
+    removedCount: dryRun ? 0 : orphans.length,
+    freedBytes: dryRun ? 0 : orphanBytes,
+  };
+}
+
 async function getPinnedMessages(conversationId, minMessageId = 0) {
   const rows = await queryAll(
     `SELECT * FROM messages
@@ -1051,7 +1086,6 @@ module.exports = {
   getStoredFile,
   sanitizeUser,
   getUserById,
-  ensureGeneralGroup,
   isConversationMember,
   getConversationMemberIds,
   formatMessage,
@@ -1060,6 +1094,7 @@ module.exports = {
   getPinnedMessages,
   getMemberClearedBeforeId,
   cleanupOrphanStoredFile,
+  cleanupAllOrphanStoredFiles,
   getConversationDetail,
   getUserConversations,
   createSystemMessage,

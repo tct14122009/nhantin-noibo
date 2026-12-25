@@ -23,7 +23,6 @@ const {
   getStoredFile,
   sanitizeUser,
   getUserById,
-  ensureGeneralGroup,
   isConversationMember,
   getConversationMemberIds,
   formatMessage,
@@ -32,6 +31,7 @@ const {
   getPinnedMessages,
   getMemberClearedBeforeId,
   cleanupOrphanStoredFile,
+  cleanupAllOrphanStoredFiles,
   getConversationDetail,
   getUserConversations,
   createSystemMessage,
@@ -506,27 +506,12 @@ app.post('/api/auth/register', async (req, res) => {
       [username, displayName, passwordHash, role, avatarColor, ts]
     );
 
-    const generalId = await ensureGeneralGroup(userId);
-    await queryRun(
-      'INSERT INTO conversation_members (conversation_id, user_id, member_role, joined_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
-      [generalId, userId, role === 'admin' ? 'owner' : 'member', ts]
-    );
-
-    const sysMsg = await createSystemMessage(
-      generalId,
-      userId,
-      `${displayName} đã tham gia Tụ Họp`,
-      'system'
-    );
-
     const userRow = await getUserById(userId);
     const user = sanitizeUser(userRow);
     const token = signToken(user);
 
     if (io) {
       io.emit('user:registered', { ...user, online: false });
-      io.to(`conv:${generalId}`).emit('message:new', sysMsg);
-      await emitConversationUpdate(generalId, 'conversation:updated');
     }
 
     res.status(201).json({ token, user });
@@ -783,6 +768,14 @@ async function deleteGroupConversation(conv, actorUser, options = {}) {
   const convId = Number(conv.id);
   const memberIds = await getConversationMemberIds(convId);
 
+  const msgFiles = await queryAll(
+    'SELECT DISTINCT file_url FROM messages WHERE conversation_id = ? AND file_url IS NOT NULL',
+    [convId]
+  );
+  const urlsToCheck = msgFiles.map((r) => r.file_url);
+  if (conv.avatar_url) urlsToCheck.push(conv.avatar_url);
+  if (conv.wallpaper_url) urlsToCheck.push(conv.wallpaper_url);
+
   const callEnd = callManager.forceEndCall(convId);
   const streamEnd = activityManager.clearConversation(convId);
 
@@ -802,6 +795,10 @@ async function deleteGroupConversation(conv, actorUser, options = {}) {
   }
 
   await queryRun('DELETE FROM conversations WHERE id = ?', [convId]);
+
+  for (const url of urlsToCheck) {
+    await cleanupOrphanStoredFile(url);
+  }
 
   if (io) {
     for (const uid of memberIds) {
@@ -896,15 +893,122 @@ app.delete('/api/admin/conversations/:id', requireAuth, requireAdmin, async (req
     if (!conv) {
       return res.status(404).json({ error: 'Không tìm thấy cuộc trò chuyện.' });
     }
-    if (conv.type === 'group' && conv.name === 'Phòng Chung') {
-      return res.status(400).json({ error: 'Không thể xóa Phòng Chung mặc định.' });
-    }
 
     await deleteGroupConversation(conv, req.user);
     res.json({ ok: true, conversationId: convId });
   } catch (err) {
     console.error('Admin delete conv error:', err);
     res.status(500).json({ error: 'Không thể xóa nhóm chat.' });
+  }
+});
+
+// Admin: List all groups & storage cleanup stats
+app.get('/api/admin/groups', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const rows = await queryAll(
+      `SELECT c.id, c.name, c.avatar_url, c.created_at, c.updated_at,
+              u.display_name AS creator_name,
+              (SELECT COUNT(*) FROM conversation_members cm WHERE cm.conversation_id = c.id) AS member_count,
+              (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.is_deleted = 0 AND m.msg_type != 'system') AS message_count,
+              (SELECT COALESCE(SUM(COALESCE(m.file_size, 0)), 0) FROM messages m WHERE m.conversation_id = c.id AND m.is_deleted = 0) AS media_bytes
+       FROM conversations c
+       LEFT JOIN users u ON u.id = c.created_by
+       WHERE c.type = 'group'
+       ORDER BY c.updated_at DESC, c.id DESC`
+    );
+
+    const groups = rows.map((r) => {
+      const memberCount = Number(r.member_count || 0);
+      const messageCount = Number(r.message_count || 0);
+      const isRedundant = memberCount <= 1 || messageCount === 0;
+      return {
+        id: Number(r.id),
+        name: r.name || 'Nhóm không tên',
+        avatarUrl: r.avatar_url || '',
+        creatorName: r.creator_name || '',
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+        memberCount,
+        messageCount,
+        mediaBytes: Number(r.media_bytes || 0),
+        isDefault: false,
+        isRedundant,
+      };
+    });
+
+    const storage = await cleanupAllOrphanStoredFiles({ dryRun: true });
+    const redundantGroupCount = groups.filter((g) => g.isRedundant).length;
+
+    res.json({
+      groups,
+      stats: {
+        totalGroups: groups.length,
+        redundantGroupCount,
+        ...storage,
+      },
+    });
+  } catch (err) {
+    console.error('Admin list groups error:', err);
+    res.status(500).json({ error: 'Không thể tải danh sách nhóm chat.' });
+  }
+});
+
+// Admin: Cleanup redundant/selected/extra groups and orphan stored files
+app.post('/api/admin/cleanup', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const mode = String(req.body?.mode || '');
+    const allowedModes = new Set(['orphan-files', 'redundant-groups', 'selected-groups', 'all-extra-groups']);
+    if (!allowedModes.has(mode)) {
+      return res.status(400).json({ error: 'Chế độ dọn dẹp không hợp lệ.' });
+    }
+
+    let targets = [];
+    if (mode === 'redundant-groups') {
+      const rows = await queryAll(
+        `SELECT c.*,
+                (SELECT COUNT(*) FROM conversation_members cm WHERE cm.conversation_id = c.id) AS member_count,
+                (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.is_deleted = 0 AND m.msg_type != 'system') AS message_count
+         FROM conversations c
+         WHERE c.type = 'group'`
+      );
+      targets = rows.filter(
+        (r) => Number(r.member_count || 0) <= 1 || Number(r.message_count || 0) === 0
+      );
+    } else if (mode === 'selected-groups') {
+      const rawIds = Array.isArray(req.body?.groupIds) ? req.body.groupIds : [];
+      const ids = Array.from(new Set(rawIds.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)));
+      if (ids.length === 0) {
+        return res.status(400).json({ error: 'Vui lòng chọn ít nhất 1 nhóm để xóa.' });
+      }
+      const placeholders = ids.map(() => '?').join(', ');
+      targets = await queryAll(
+        `SELECT * FROM conversations WHERE type = 'group' AND id IN (${placeholders})`,
+        ids
+      );
+    } else if (mode === 'all-extra-groups') {
+      targets = await queryAll("SELECT * FROM conversations WHERE type = 'group'");
+    }
+
+    const deletedGroupNames = [];
+    for (const conv of targets) {
+      deletedGroupNames.push(conv.name || `#${conv.id}`);
+      await deleteGroupConversation(conv, req.user);
+    }
+
+    const storage = await cleanupAllOrphanStoredFiles({ dryRun: false });
+
+    res.json({
+      ok: true,
+      mode,
+      deletedGroups: deletedGroupNames.length,
+      deletedGroupNames,
+      removedFiles: storage.removedCount,
+      freedBytes: storage.freedBytes,
+      storage,
+    });
+  } catch (err) {
+    console.error('Admin cleanup error:', err);
+    res.status(500).json({ error: 'Không thể dọn dẹp dữ liệu.' });
   }
 });
 
@@ -1157,7 +1261,7 @@ app.patch('/api/conversations/:id', requireAuth, async (req, res) => {
   }
 });
 
-// Delete Group (Group Owner or Admin, excluding default Phòng Chung)
+// Delete Group (Group Owner or Admin)
 app.delete('/api/conversations/:id', requireAuth, async (req, res) => {
   try {
     const convId = Number(req.params.id);
@@ -1167,9 +1271,6 @@ app.delete('/api/conversations/:id', requireAuth, async (req, res) => {
     }
     if (conv.type !== 'group') {
       return res.status(400).json({ error: 'Chỉ hỗ trợ xóa nhóm chat.' });
-    }
-    if (conv.name === 'Phòng Chung') {
-      return res.status(400).json({ error: 'Không thể xóa Phòng Chung mặc định.' });
     }
 
     const membership = await queryGet(

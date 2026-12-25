@@ -224,12 +224,10 @@ async function run() {
     assert.equal(unlockRes.status, 200);
     assert.equal(unlockRes.data.user.isActive, true);
 
-    // 4. General group auto-joined
+    // 4. New users start with no auto-joined default group
     const convs1 = await apiJson(baseUrl, '/api/conversations', { token: t1 });
     assert.equal(convs1.status, 200);
-    const general = convs1.data.conversations.find((c) => c.name === 'Phòng Chung');
-    assert.ok(general, 'Expected Phòng Chung group');
-    assert.equal(general.members.length, 3);
+    assert.equal(convs1.data.conversations.length, 0);
 
     // 5. DM creation & idempotency
     const dm1 = await apiJson(baseUrl, '/api/conversations/dm', {
@@ -1330,7 +1328,7 @@ async function run() {
     assert.equal(okEffect.data.conversation.bgEffect, 'sakura');
     await effectEvP;
 
-    // 10q-2. Delete Group (Owner & Admin allowed; non-owner 403; Phòng Chung & DM 400)
+    // 10q-2. Delete Group (Owner & Admin allowed; non-owner 403; DM 400)
     const bobGrp = await apiJson(baseUrl, '/api/conversations/group', {
       method: 'POST',
       token: t2,
@@ -1345,13 +1343,6 @@ async function run() {
       token: t3,
     });
     assert.equal(badDelNonOwner.status, 403);
-
-    // Default Phòng Chung rejected
-    const badDelGeneral = await apiJson(baseUrl, `/api/conversations/${general.id}`, {
-      method: 'DELETE',
-      token: t1,
-    });
-    assert.equal(badDelGeneral.status, 400);
 
     // DM rejected
     const badDelDm = await apiJson(baseUrl, `/api/conversations/${dmId}`, {
@@ -1681,6 +1672,91 @@ async function run() {
       body: { username: 'charlie', password: 'password123' },
     });
     assert.equal(loginOld.status, 401);
+
+    // 10q-8. Admin Groups & Data Cleanup (redundant groups, selected groups & orphan files)
+    const badAdminGroups = await apiJson(baseUrl, '/api/admin/groups', { token: t2 });
+    assert.equal(badAdminGroups.status, 403);
+    const badAdminCleanup = await apiJson(baseUrl, '/api/admin/cleanup', {
+      method: 'POST',
+      token: t2,
+      body: { mode: 'orphan-files' },
+    });
+    assert.equal(badAdminCleanup.status, 403);
+
+    // Empty redundant group
+    const emptyGrp = await apiJson(baseUrl, '/api/conversations/group', {
+      method: 'POST',
+      token: t1,
+      body: { name: 'Nhóm Rỗng Test', memberIds: [] },
+    });
+    assert.equal(emptyGrp.status, 201);
+    const emptyGrpId = emptyGrp.data.conversation.id;
+
+    // Active multi-member group with a message + dedicated uploaded image
+    const activeGrp = await apiJson(baseUrl, '/api/conversations/group', {
+      method: 'POST',
+      token: t1,
+      body: { name: 'Nhóm Hoạt Động', memberIds: [r2.data.user.id] },
+    });
+    assert.equal(activeGrp.status, 201);
+    const activeGrpId = activeGrp.data.conversation.id;
+
+    const actImgForm = new FormData();
+    actImgForm.append('file', new Blob([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 8])], { type: 'image/png' }), 'activegrp.png');
+    const actImgUp = await fetch(`${baseUrl}/api/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${t1}` },
+      body: actImgForm,
+    });
+    assert.equal(actImgUp.status, 201);
+    const actImgData = await actImgUp.json();
+    await new Promise((resolve) =>
+      s1.emit('message:send', { conversationId: activeGrpId, msgType: 'image', content: '', fileUrl: actImgData.url, fileName: actImgData.fileName, fileSize: actImgData.fileSize }, resolve)
+    );
+
+    // Unattached orphan uploaded file
+    const orphanForm = new FormData();
+    orphanForm.append('file', new Blob([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 9])], { type: 'image/png' }), 'orphan.png');
+    const orphanUp = await fetch(`${baseUrl}/api/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${t1}` },
+      body: orphanForm,
+    });
+    assert.equal(orphanUp.status, 201);
+    const orphanData = await orphanUp.json();
+
+    const adminGroupsRes = await apiJson(baseUrl, '/api/admin/groups', { token: t1 });
+    assert.equal(adminGroupsRes.status, 200);
+    const emptySummary = adminGroupsRes.data.groups.find((g) => g.id === emptyGrpId);
+    const activeSummary = adminGroupsRes.data.groups.find((g) => g.id === activeGrpId);
+    assert.ok(emptySummary && emptySummary.isRedundant === true);
+    assert.ok(activeSummary && activeSummary.isRedundant === false);
+    assert.ok(adminGroupsRes.data.stats.orphanCount >= 1);
+
+    const cleanRed = await apiJson(baseUrl, '/api/admin/cleanup', {
+      method: 'POST',
+      token: t1,
+      body: { mode: 'redundant-groups' },
+    });
+    assert.equal(cleanRed.status, 200);
+    assert.ok(cleanRed.data.deletedGroups >= 1);
+    assert.ok(cleanRed.data.removedFiles >= 1);
+    assert.equal((await fetch(`${baseUrl}${orphanData.url}`)).status, 404);
+    assert.equal((await fetch(`${baseUrl}${actImgData.url}`)).status, 200);
+
+    const afterRedGroups = await apiJson(baseUrl, '/api/admin/groups', { token: t1 });
+    assert.ok(!afterRedGroups.data.groups.some((g) => g.id === emptyGrpId));
+    assert.ok(afterRedGroups.data.groups.some((g) => g.id === activeGrpId));
+
+    // Cleanup selected active group -> deletes group & its uploaded image
+    const cleanSel = await apiJson(baseUrl, '/api/admin/cleanup', {
+      method: 'POST',
+      token: t1,
+      body: { mode: 'selected-groups', groupIds: [activeGrpId] },
+    });
+    assert.equal(cleanSel.status, 200);
+    assert.equal(cleanSel.data.deletedGroups, 1);
+    assert.equal((await fetch(`${baseUrl}${actImgData.url}`)).status, 404);
 
     // 11. Legacy DB auto-migration test (in a subprocess against an old schema DB)
     const legacyDbPath = path.join(tmpDir, 'legacy.db');

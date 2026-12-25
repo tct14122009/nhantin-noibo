@@ -17,7 +17,7 @@
     href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/css/style.css?v=23" />
+  <link rel="stylesheet" href="/css/style.css?v=25" />
 </head>
 <body>
   <!-- ========== AUTH VIEW ========== -->
@@ -219,10 +219,9 @@
           </svg>
         </div>
         <h2>Chào mừng đến với Tụ Họp</h2>
-        <p>Chọn một cuộc trò chuyện bên trái, mở Phòng Chung hoặc bắt đầu nhắn tin &amp; gọi video cùng bạn bè.</p>
+        <p>Chọn một cuộc trò chuyện bên trái hoặc bắt đầu nhắn tin 1-1 &amp; tạo nhóm cùng bạn bè.</p>
         <div class="empty-actions">
-          <button type="button" id="empty-general-btn" class="btn btn-primary">Mở Phòng Chung</button>
-          <button type="button" id="empty-dm-btn" class="btn btn-outline">Nhắn tin 1-1</button>
+          <button type="button" id="empty-dm-btn" class="btn btn-primary">Nhắn tin 1-1</button>
           <button type="button" id="empty-group-btn" class="btn btn-outline">Tạo nhóm mới</button>
         </div>
       </div>
@@ -537,16 +536,37 @@
     <!-- Admin Panel Modal -->
     <div id="modal-admin" class="modal modal-wide hidden" role="dialog" aria-modal="true" aria-labelledby="modal-admin-title">
       <div class="modal-header">
-        <h3 id="modal-admin-title">Quản lý thành viên (Admin)</h3>
+        <h3 id="modal-admin-title">Quản trị hệ thống (Admin)</h3>
         <button type="button" class="icon-btn modal-close" aria-label="Đóng">×</button>
       </div>
       <div class="modal-body">
-        <div class="admin-toolbar">
-          <p class="modal-desc">Phân quyền Admin/Thành viên, đổi tên tài khoản, khóa hoặc mở khóa, đặt lại mật khẩu và xóa tài khoản thành viên.</p>
-          <button type="button" id="admin-refresh-btn" class="btn btn-outline btn-sm">↻ Tải lại</button>
+        <div class="admin-tabs" role="tablist">
+          <button type="button" class="admin-tab active" data-admin-tab="users" role="tab" aria-selected="true">👥 Thành viên</button>
+          <button type="button" class="admin-tab" data-admin-tab="groups" role="tab" aria-selected="false">🧹 Nhóm &amp; Dọn dẹp</button>
         </div>
         <div id="admin-error" class="form-error hidden"></div>
-        <div id="admin-user-list" class="admin-table-wrap"></div>
+
+        <div id="admin-users-pane">
+          <div class="admin-toolbar">
+            <p class="modal-desc">Phân quyền Admin/Thành viên, đổi tên tài khoản, khóa hoặc mở khóa, đặt lại mật khẩu và xóa tài khoản thành viên.</p>
+            <button type="button" id="admin-refresh-btn" class="btn btn-outline btn-sm">↻ Tải lại</button>
+          </div>
+          <div id="admin-user-list" class="admin-table-wrap"></div>
+        </div>
+
+        <div id="admin-groups-pane" class="hidden">
+          <div class="admin-toolbar">
+            <p class="modal-desc">Kiểm tra toàn bộ nhóm chat, xóa nhanh nhóm rỗng / 1 thành viên dư thừa và dọn tệp rác không còn dùng.</p>
+            <button type="button" id="admin-groups-refresh-btn" class="btn btn-outline btn-sm">↻ Tải lại</button>
+          </div>
+          <div id="admin-cleanup-stats" class="admin-stats-grid"></div>
+          <div class="admin-cleanup-actions">
+            <button type="button" id="admin-clean-redundant-btn" class="btn btn-soft btn-sm">🧹 Dọn nhóm dư thừa</button>
+            <button type="button" id="admin-clean-orphans-btn" class="btn btn-outline btn-sm">✨ Dọn tệp rác</button>
+            <button type="button" id="admin-delete-selected-groups-btn" class="btn btn-danger btn-sm" disabled>🗑️ Xóa đã chọn (0)</button>
+          </div>
+          <div id="admin-group-list" class="admin-table-wrap"></div>
+        </div>
       </div>
     </div>
 
@@ -1234,9 +1254,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/js/stickers.js?v=23"></script>
-  <script src="/js/call.js?v=23"></script>
-  <script src="/js/activities.js?v=23"></script>
-  <script src="/js/app.js?v=23"></script>
+  <script src="/js/stickers.js?v=25"></script>
+  <script src="/js/call.js?v=25"></script>
+  <script src="/js/activities.js?v=25"></script>
+  <script src="/js/app.js?v=25"></script>
 </body>
 </html>

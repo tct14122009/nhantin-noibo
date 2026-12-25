@@ -136,6 +136,8 @@
     pendingClearConvId: null,
     pendingRemoveFriend: null,
     pendingRenameUserId: null,
+    adminTab: 'users',
+    adminSelectedGroupIds: new Set(),
     drawerMediaTab: 'images',
     drawerMediaData: null,
     drawerMediaReqSeq: 0,
@@ -651,8 +653,7 @@
     connectSocket();
 
     if (!state.activeConvId && state.conversations.length > 0) {
-      const general = state.conversations.find((c) => c.type === 'group' && c.name === 'Phòng Chung');
-      if (general) selectConversation(general.id);
+      selectConversation(state.conversations[0].id);
     }
     renderConversations();
   }
@@ -3178,7 +3179,7 @@
       });
       actions.appendChild(leaveBtn);
 
-      if (canManage && conv.name !== 'Phòng Chung') {
+      if (canManage) {
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.id = 'drawer-delete-group-btn';
@@ -3567,7 +3568,216 @@
   async function openAdminModal() {
     $('admin-error').classList.add('hidden');
     openModal('modal-admin');
-    await refreshAdminUsers();
+    setAdminTab(state.adminTab || 'users');
+  }
+
+  function setAdminTab(tab) {
+    state.adminTab = tab === 'groups' ? 'groups' : 'users';
+    document.querySelectorAll('.admin-tab').forEach((btn) => {
+      const isAct = btn.dataset.adminTab === state.adminTab;
+      btn.classList.toggle('active', isAct);
+      btn.setAttribute('aria-selected', String(isAct));
+    });
+    $('admin-users-pane')?.classList.toggle('hidden', state.adminTab !== 'users');
+    $('admin-groups-pane')?.classList.toggle('hidden', state.adminTab !== 'groups');
+    $('admin-error')?.classList.add('hidden');
+    if (state.adminTab === 'groups') {
+      refreshAdminGroups();
+    } else {
+      refreshAdminUsers();
+    }
+  }
+
+  function updateSelectedAdminGroupsBtn() {
+    const btn = $('admin-delete-selected-groups-btn');
+    if (!btn) return;
+    const count = state.adminSelectedGroupIds.size;
+    btn.textContent = `🗑️ Xóa đã chọn (${count})`;
+    btn.disabled = count === 0;
+  }
+
+  async function refreshAdminGroups() {
+    const wrap = $('admin-group-list');
+    const statsEl = $('admin-cleanup-stats');
+    const refreshBtn = $('admin-groups-refresh-btn');
+    const cleanRedBtn = $('admin-clean-redundant-btn');
+    const cleanOrphBtn = $('admin-clean-orphans-btn');
+    const errEl = $('admin-error');
+    if (!wrap) return;
+    if (errEl) errEl.classList.add('hidden');
+    if (refreshBtn) refreshBtn.disabled = true;
+    const hadRows = Boolean(wrap.querySelector('.admin-row'));
+    if (!hadRows) {
+      wrap.innerHTML = '<div class="admin-empty-state">Đang quét danh sách nhóm và tệp lưu trữ...</div>';
+    }
+    try {
+      const data = await api('/api/admin/groups', { timeoutMs: 15000 });
+      const groups = Array.isArray(data?.groups) ? data.groups : [];
+      const stats = data?.stats || {};
+      const validIds = new Set(groups.filter((g) => !g.isDefault).map((g) => g.id));
+      for (const id of Array.from(state.adminSelectedGroupIds)) {
+        if (!validIds.has(id)) state.adminSelectedGroupIds.delete(id);
+      }
+      updateSelectedAdminGroupsBtn();
+
+      if (statsEl) {
+        statsEl.innerHTML = '';
+        const cards = [
+          { label: 'Tổng nhóm chat', value: String(stats.totalGroups || 0), warn: false },
+          { label: 'Nhóm dư thừa', value: String(stats.redundantGroupCount || 0), warn: (stats.redundantGroupCount || 0) > 0 },
+          { label: 'Tệp lưu trữ', value: `${stats.totalFiles || 0} (${formatFileSize(stats.totalBytes || 0) || '0 B'})`, warn: false },
+          { label: 'Tệp rác mồ côi', value: `${stats.orphanCount || 0} (${formatFileSize(stats.orphanBytes || 0) || '0 B'})`, warn: (stats.orphanCount || 0) > 0 },
+        ];
+        for (const c of cards) {
+          const card = document.createElement('div');
+          card.className = `admin-stat-card${c.warn ? ' warn' : ''}`;
+          const strong = document.createElement('strong');
+          strong.textContent = c.value;
+          const small = document.createElement('small');
+          small.textContent = c.label;
+          card.appendChild(strong);
+          card.appendChild(small);
+          statsEl.appendChild(card);
+        }
+      }
+
+      if (cleanRedBtn) {
+        const cnt = Number(stats.redundantGroupCount || 0);
+        cleanRedBtn.textContent = `🧹 Dọn nhóm dư thừa (${cnt})`;
+        cleanRedBtn.disabled = cnt === 0;
+      }
+      if (cleanOrphBtn) {
+        const cnt = Number(stats.orphanCount || 0);
+        cleanOrphBtn.textContent = `✨ Dọn tệp rác (${cnt})`;
+        cleanOrphBtn.disabled = cnt === 0;
+      }
+
+      wrap.innerHTML = '';
+      if (groups.length === 0) {
+        wrap.innerHTML = '<div class="admin-empty-state">Chưa có nhóm chat nào.</div>';
+        return;
+      }
+      for (const g of groups) {
+        const row = document.createElement('div');
+        row.className = 'admin-row';
+
+        const meta = document.createElement('div');
+        meta.className = 'admin-user-meta';
+
+        if (!g.isDefault) {
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.className = 'admin-group-check';
+          cb.checked = state.adminSelectedGroupIds.has(g.id);
+          cb.setAttribute('aria-label', `Chọn nhóm ${g.name}`);
+          cb.addEventListener('change', () => {
+            if (cb.checked) state.adminSelectedGroupIds.add(g.id);
+            else state.adminSelectedGroupIds.delete(g.id);
+            updateSelectedAdminGroupsBtn();
+          });
+          meta.appendChild(cb);
+        }
+
+        meta.appendChild(
+          createAvatarEl(g.name, '#0F766E', {
+            size: 'sm',
+            isGroup: true,
+            avatarUrl: g.avatarUrl || '',
+          })
+        );
+
+        const info = document.createElement('div');
+        const nameLine = document.createElement('strong');
+        nameLine.textContent = g.name;
+        if (g.isDefault) {
+          const b = document.createElement('span');
+          b.className = 'badge badge-admin';
+          b.textContent = 'Mặc định';
+          nameLine.appendChild(b);
+        } else if (g.isRedundant) {
+          const b = document.createElement('span');
+          b.className = 'badge badge-warn';
+          b.textContent = 'Dư thừa';
+          nameLine.appendChild(b);
+        }
+        const sub = document.createElement('small');
+        sub.textContent = `${g.memberCount} thành viên · ${g.messageCount} tin nhắn · ${formatFileSize(g.mediaBytes || 0) || '0 B'}`;
+        info.appendChild(nameLine);
+        info.appendChild(sub);
+        meta.appendChild(info);
+
+        const acts = document.createElement('div');
+        acts.className = 'admin-actions';
+        if (!g.isDefault) {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-danger btn-sm';
+          delBtn.textContent = '🗑️ Xóa';
+          delBtn.addEventListener('click', async () => {
+            if (!confirm(`Xóa vĩnh viễn nhóm "${g.name}" (${g.memberCount} thành viên, ${g.messageCount} tin nhắn)?`)) return;
+            try {
+              await api(`/api/admin/conversations/${g.id}`, { method: 'DELETE' });
+              state.adminSelectedGroupIds.delete(g.id);
+              showToast(`Đã xóa nhóm "${g.name}".`);
+              await Promise.all([refreshAdminGroups(), loadConversations()]);
+            } catch (err) {
+              showAdminError(err.message);
+            }
+          });
+          acts.appendChild(delBtn);
+        }
+
+        row.appendChild(meta);
+        row.appendChild(acts);
+        wrap.appendChild(row);
+      }
+    } catch (err) {
+      showAdminError(err.message || 'Không thể tải danh sách nhóm chat.');
+      if (!hadRows) {
+        wrap.innerHTML = '';
+        const box = document.createElement('div');
+        box.className = 'admin-empty-state';
+        const txt = document.createElement('div');
+        txt.textContent = 'Không thể tải danh sách nhóm chat.';
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'btn btn-soft btn-sm';
+        retryBtn.textContent = '↻ Thử lại';
+        retryBtn.addEventListener('click', () => refreshAdminGroups());
+        box.appendChild(txt);
+        box.appendChild(retryBtn);
+        wrap.appendChild(box);
+      }
+    } finally {
+      if (refreshBtn) refreshBtn.disabled = false;
+    }
+  }
+
+  async function runAdminCleanup(mode, groupIds = []) {
+    const labelMap = {
+      'redundant-groups': 'tất cả nhóm dư thừa (0 tin nhắn hoặc ≤ 1 thành viên) và tệp rác mồ côi',
+      'orphan-files': 'tất cả tệp rác mồ côi không còn tham chiếu',
+      'selected-groups': `${groupIds.length} nhóm đã chọn và tệp rác mồ côi`,
+    };
+    if (!confirm(`Bạn chắc chắn muốn dọn dẹp ${labelMap[mode] || 'dữ liệu đã chọn'}? Hành động này không thể hoàn tác.`)) {
+      return;
+    }
+    const errEl = $('admin-error');
+    if (errEl) errEl.classList.add('hidden');
+    try {
+      const res = await api('/api/admin/cleanup', {
+        method: 'POST',
+        body: mode === 'selected-groups' ? { mode, groupIds } : { mode },
+      });
+      if (mode === 'selected-groups') state.adminSelectedGroupIds.clear();
+      const parts = [];
+      if (res.deletedGroups > 0) parts.push(`xóa ${res.deletedGroups} nhóm`);
+      if (res.removedFiles > 0) parts.push(`dọn ${res.removedFiles} tệp rác (${formatFileSize(res.freedBytes || 0)})`);
+      showToast(parts.length > 0 ? `Đã dọn dẹp xong: ${parts.join(', ')}.` : 'Không có dữ liệu dư thừa nào cần xóa.');
+      await Promise.all([refreshAdminGroups(), loadConversations()]);
+    } catch (err) {
+      showAdminError(err.message || 'Không thể dọn dẹp dữ liệu.');
+    }
   }
 
   async function refreshAdminUsers() {
@@ -4276,6 +4486,16 @@
     $('logout-btn').addEventListener('click', () => logout());
     $('admin-btn').addEventListener('click', openAdminModal);
     $('admin-refresh-btn').addEventListener('click', () => refreshAdminUsers());
+    $('admin-groups-refresh-btn').addEventListener('click', () => refreshAdminGroups());
+    document.querySelectorAll('.admin-tab').forEach((btn) => {
+      btn.addEventListener('click', () => setAdminTab(btn.dataset.adminTab));
+    });
+    $('admin-clean-redundant-btn').addEventListener('click', () => runAdminCleanup('redundant-groups'));
+    $('admin-clean-orphans-btn').addEventListener('click', () => runAdminCleanup('orphan-files'));
+    $('admin-delete-selected-groups-btn').addEventListener('click', () => {
+      const ids = Array.from(state.adminSelectedGroupIds);
+      if (ids.length > 0) runAdminCleanup('selected-groups', ids);
+    });
     $('profile-btn').addEventListener('click', openProfileModal);
 
     // Mobile sidebar
@@ -4292,10 +4512,6 @@
     $('new-group-btn').addEventListener('click', openNewGroupModal);
     $('empty-dm-btn').addEventListener('click', openNewDmModal);
     $('empty-group-btn').addEventListener('click', openNewGroupModal);
-    $('empty-general-btn').addEventListener('click', () => {
-      const general = state.conversations.find((c) => c.type === 'group' && c.name === 'Phòng Chung') || state.conversations[0];
-      if (general) selectConversation(general.id);
-    });
 
     // Entertainment dropdown & banner
     $('theme-room-btn').addEventListener('click', openRoomThemeModal);

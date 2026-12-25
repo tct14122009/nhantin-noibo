@@ -6,10 +6,9 @@
 
 - **Đăng ký / Đăng nhập & Phân quyền Admin**
   - Tài khoản đăng ký đầu tiên tự động trở thành **Admin**.
-  - Admin có thể cấp/hạ quyền Admin, **đổi tên hiển thị & tên đăng nhập**, khóa/mở khóa tài khoản, đặt lại mật khẩu, xóa tài khoản thành viên và xóa nhóm chat.
+  - Admin có thể cấp/hạ quyền Admin, **đổi tên hiển thị & tên đăng nhập**, khóa/mở khóa tài khoản, đặt lại mật khẩu, xóa tài khoản thành viên, **quản lý toàn bộ nhóm chat & dọn dẹp nhóm dư thừa / tệp rác mồ côi**.
 - **Nhắn tin 1-1 & Nhóm chat**
-  - Tự động tham gia **Phòng Chung** ngay khi đăng ký.
-  - Tạo nhóm mới, đổi tên nhóm, thêm/mời thành viên ra khỏi nhóm, rời nhóm, **xóa nhóm (Trưởng nhóm & Admin đều xóa được, trừ Phòng Chung mặc định)**, **đặt biệt danh** riêng trong từng cuộc trò chuyện.
+  - Tạo nhóm mới, đổi tên nhóm, thêm/mời thành viên ra khỏi nhóm, rời nhóm, **xóa nhóm (Trưởng nhóm & Admin đều xóa được)**, **đặt biệt danh** riêng trong từng cuộc trò chuyện.
   - **Xóa lịch sử tin nhắn & Xóa bạn bè**: xóa lịch sử trò chuyện **chỉ phía tôi** (ẩn tin cũ bằng mốc thời gian) hoặc **xóa cho mọi người** (áp dụng cho chat 1-1 và Trưởng nhóm/Admin trong nhóm, tự dọn tệp đính kèm không còn dùng); **xóa bạn bè** (xóa đoạn chat 1-1 và ẩn khỏi danh sách nhắn riêng) kèm nút **+ Kết bạn lại** ngay trong hộp thoại nhắn tin 1-1.
   - Gửi ảnh (kéo thả, dán từ clipboard hoặc chọn tệp), tệp đính kèm (tối đa 15MB), **tin nhắn thoại** (ghi âm trực tiếp), hỗ trợ **xem trước khi gửi** (xem ảnh/chú thích, nghe lại bản ghi âm, xem trước link YouTube trước khi bấm Gửi), và **kho 28 Sticker tiếng Việt** (3 bộ: *Hội bạn*, *Cảm xúc*, *Ăn chơi*), hỗ trợ **tạo sticker meme từ ảnh riêng** và **chế độ Thả bay** khắp màn hình chat & cuộc gọi.
   - **Tạo bình chọn (Poll)** (chọn 1 hoặc nhiều đáp án), **ghim tin nhắn**, **sửa tin nhắn đã gửi**, **tag `@username`** có gợi ý tự động, **trạng thái Đã xem** bằng avatar nhỏ, và **xem trước link YouTube** ngay trong khung chat.
